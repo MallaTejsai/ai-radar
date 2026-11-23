@@ -234,3 +234,26 @@ async def test_an_existing_app_owned_folder_is_reused():
     await drive.upload("b.json.gz", b"data")
 
     assert calls == ["list", "upload"]
+
+
+async def test_listing_backups_never_creates_a_folder():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == TOKEN_HOST:
+            return httpx.Response(200, json={"access_token": "access-1", "expires_in": 3600})
+        if request.method == "GET" and request.url.path.endswith("/drive/v3/files"):
+            calls.append("list")
+            return httpx.Response(200, json={"files": []})
+        raise AssertionError(f"a health check must not write: {request.method} {request.url}")
+
+    drive = DriveClient(
+        mock_client(handler),
+        client_id="client-id",
+        client_secret="client-secret",
+        refresh_token="refresh-token",
+        folder_id="",
+    )
+
+    assert await drive.list_backups() == []
+    assert calls == ["list"]

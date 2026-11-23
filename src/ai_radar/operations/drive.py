@@ -113,14 +113,19 @@ class DriveClient:
         self._expires_at = datetime.now(timezone.utc) + timedelta(seconds=max(60, expires_in - 60))
         return self._token
 
-    async def ensure_folder(self, name: str = "AI Radar Backups") -> str:
-        """Return the folder to write into, creating it if necessary.
+    async def ensure_folder(
+        self, name: str = "AI Radar Backups", *, create: bool = True
+    ) -> str | None:
+        """Return the folder to write into, optionally creating it.
 
         ``drive.file`` grants access to files the app created or the user opened
         with it. A folder the user created in Drive is *not* accessible through
         that scope, so uploading into an arbitrary folder id fails with 404. When
         no folder id is configured the app therefore creates its own folder,
         which it can read and write for as long as the grant exists.
+
+        ``create=False`` makes this read-only, so a health check cannot leave a
+        folder behind in the user's Drive.
         """
         if self._folder_id:
             return self._folder_id
@@ -149,6 +154,9 @@ class DriveClient:
                 logger.info("drive_folder_reused", folder_id=self._resolved_folder)
                 return self._resolved_folder
 
+        if not create:
+            return None
+
         try:
             created = await self._client.post_json(
                 f"{FILES_URL}?fields=id,name",
@@ -173,6 +181,8 @@ class DriveClient:
     ) -> DriveFile:
         token = await self.access_token()
         folder = await self.ensure_folder()
+        if folder is None:  # pragma: no cover - create=True cannot return None
+            raise DriveError("could not resolve a backup folder")
         boundary = "ai-radar-boundary-7f3c1d"
         metadata: dict[str, object] = {
             "name": name,
@@ -268,7 +278,10 @@ class DriveClient:
 
     async def list_backups(self, name_prefix: str = "ai-radar-backup-") -> list[DriveFile]:
         token = await self.access_token()
-        folder = await self.ensure_folder()
+        folder = await self.ensure_folder(create=False)
+        if folder is None:
+            # Nothing has ever been uploaded; listing must not create anything.
+            return []
         query = (
             f"'{folder}' in parents and trashed = false "
             f"and name contains '{name_prefix}'"

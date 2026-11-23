@@ -14,7 +14,7 @@ Read this before trusting anything else in the repo.
 | Area | State |
 |---|---|
 | Source code, migrations, workflows, tests | **Implemented** |
-| Unit + failure + end-to-end suites | **Tested locally** — 241 passed, 20 skipped |
+| Unit + failure + end-to-end suites | **Tested locally** — 242 passed, 20 skipped |
 | Collectors against real endpoints | **Tested against real services** (24/24 responded, 436 entries on 2026-11-23) |
 | PostgreSQL integration tests | **Not executed here** — no database available; skipped |
 | Gemini / Groq / Telegram / Drive live contracts | **Not executed here** — no credentials; skipped |

@@ -13,7 +13,7 @@ This report separates what exists from what has been proven. A feature is only
 | Layer | Status | Basis |
 |---|---|---|
 | Source code, migrations, workflows | **Implemented** | full tree; `compileall` exit 0 |
-| Unit + failure + end-to-end suite | **Tested locally** | 241 passed, 20 skipped, 3.19 s |
+| Unit + failure + end-to-end suite | **Tested locally** | 242 passed, 20 skipped, 3.30 s |
 | Collectors vs real endpoints | **Tested against real services** | 24/24 sources, 436 entries, 2026-11-23 |
 | PostgreSQL integration | **Not executed** | no `TEST_DATABASE_URL`; 16 tests skipped |
 | Gemini / Groq / Telegram / Drive live contracts | **Not executed** | no credentials; 4 tests skipped |
@@ -36,7 +36,7 @@ Python 3.13.15
 compileall exit=0
 
 > python -m pytest tests -o addopts="" -q
-241 passed, 20 skipped in 3.19s
+242 passed, 20 skipped in 3.30s
 ```
 
 The 20 skips are not passes:
@@ -110,7 +110,7 @@ regression test.
 | 5 | Backup checksum was stored only in the database, never with the file | restore compared against an empty string and **silently skipped** integrity checking | checksum in Drive `appProperties`, `tables_sha256` inside the payload, restore refuses a backup with no checksum | 5 new tests in `test_backup_and_lock.py` |
 | 6 | Verification probe cache was keyed by domain | a dead release URL inherited the publisher's live home page and was marked reachable → false CONFIRMED | cache per exact URL, with a 120-probe per-run budget that degrades to "unprobed" | `test_verifier.py` (11 cases, incl. per-URL and budget) |
 | 7 | Logger bound `sys.stderr` at configuration time | any later log line raised `ValueError: I/O operation on closed file` after a stream was replaced or closed — a logging failure could abort a run | stream resolved per write, write errors swallowed | full suite in one process; logging tests |
-| 8 | `pytest` could not import `ai_radar` in CI | `tests.yml` installs only `requirements.lock`, so the suite would fail at collection before running a single test | `pythonpath = ["src"]` in `pyproject.toml` | suite run with the package uninstalled: 241 passed |
+| 8 | `pytest` could not import `ai_radar` in CI | `tests.yml` installs only `requirements.lock`, so the suite would fail at collection before running a single test | `pythonpath = ["src"]` in `pyproject.toml` | suite run with the package uninstalled passed (236 at that point) |
 
 Also added: `scripts/google_oauth_authorize.py` (obtains the Drive refresh token
 without writing it to disk), `.github/dependabot.yml`, and the nine missing
@@ -197,7 +197,7 @@ python scripts/check_sources.py
 python -m ai_radar doctor
 ```
 
-Expected: `241 passed, 20 skipped`, `problems: []`, `24/24 sources healthy`, and a
+Expected: `242 passed, 20 skipped`, `problems: []`, `24/24 sources healthy`, and a
 `doctor` report whose only failures are the integrations you have not configured.
 
 ## 9. Verdict
