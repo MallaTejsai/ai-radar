@@ -1,0 +1,32 @@
+# Secrets - never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+service-account*.json
+client_secret*.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# Runtime artefacts (must never be the source of production memory)
+artifacts/
+backups/
+*.jsonl.gz
+*.log
+
+# Local tooling
+.claude/
+.vscode/
+.idea/
+.zwork/

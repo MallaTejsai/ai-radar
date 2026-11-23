@@ -1,0 +1,26 @@
+"""Replaceable intelligence providers (Gemini -> Groq -> deterministic)."""
+
+from .base import IntelligenceProvider, ProviderCall, ProviderError
+from .deterministic import DeterministicAnalyzer
+from .gemini import GeminiProvider
+from .groq import GroqProvider
+from .prompts import PROMPT_VERSION, build_user_prompt, prompt_fingerprint, sanitize_untrusted
+from .router import AnalysisCache, EngineStats, IntelligenceEngine, MetricsSink, build_engine
+
+__all__ = [
+    "AnalysisCache",
+    "DeterministicAnalyzer",
+    "EngineStats",
+    "GeminiProvider",
+    "GroqProvider",
+    "IntelligenceEngine",
+    "IntelligenceProvider",
+    "MetricsSink",
+    "PROMPT_VERSION",
+    "ProviderCall",
+    "ProviderError",
+    "build_engine",
+    "build_user_prompt",
+    "prompt_fingerprint",
+    "sanitize_untrusted",
+]

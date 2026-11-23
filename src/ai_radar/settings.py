@@ -1,0 +1,358 @@
+"""Typed configuration: environment secrets plus reviewed YAML policy files.
+
+Secrets come only from the environment (GitHub encrypted secrets in production,
+``.env`` locally). Everything else - weights, thresholds, alert limits - is
+checked-in configuration so behaviour is reviewable and reproducible.
+
+Loading is cached; call :func:`reset_cache` in tests.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .models.core import Category
+from .models.source import SourceRegistry
+from .utils.redact import register_secret
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class Paths(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    root: Path
+    config_dir: Path
+    artifacts_dir: Path
+
+
+def resolve_paths(config_dir: str | Path | None = None) -> Paths:
+    root = Path(os.environ.get("AI_RADAR_HOME", REPO_ROOT)).resolve()
+    cfg = Path(config_dir or os.environ.get("AI_RADAR_CONFIG_DIR") or root / "config").resolve()
+    artifacts = Path(os.environ.get("AI_RADAR_ARTIFACTS_DIR") or root / "artifacts").resolve()
+    return Paths(root=root, config_dir=cfg, artifacts_dir=artifacts)
+
+
+class Settings(BaseSettings):
+    """Environment-backed secrets and runtime knobs."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # --- required for production ---
+    database_url: str = ""
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+
+    # --- intelligence providers (free tiers) ---
+    gemini_api_key: str = ""
+    groq_api_key: str = ""
+    #: Optional model pins. Empty means "resolve from the live API" (recommended).
+    gemini_model: str = ""
+    groq_model: str = ""
+
+    # --- optional ---
+    github_token: str = ""
+    healthchecks_ping_url: str = ""
+
+    # --- backup (Google Drive, OAuth2 refresh token) ---
+    google_oauth_client_id: str = ""
+    google_oauth_client_secret: str = ""
+    google_oauth_refresh_token: str = ""
+    google_drive_folder_id: str = ""
+    restore_database_url: str = ""
+
+    # --- runtime knobs ---
+    http_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
+    http_max_bytes: int = Field(default=2_000_000, ge=10_000, le=20_000_000)
+    http_retries: int = Field(default=3, ge=1, le=6)
+    collect_concurrency: int = Field(default=4, ge=1, le=12)
+    verify_concurrency: int = Field(default=4, ge=1, le=12)
+    ai_concurrency: int = Field(default=2, ge=1, le=8)
+    max_alerts_per_run: int = Field(default=5, ge=1, le=10)
+    max_analyses_per_run: int = Field(default=40, ge=1, le=200)
+    alert_max_age_hours: int = Field(default=48, ge=1, le=720)
+    recovery_window_hours: int = Field(default=24, ge=1, le=72)
+    max_age_days: int = Field(default=60, ge=1, le=365)
+    stale_after_minutes: int = Field(default=150, ge=30, le=1440)
+    run_lock_timeout_seconds: int = Field(default=20, ge=1, le=300)
+    dry_run: bool = False
+
+    def missing_for(self, feature: Literal["research", "notify", "backup", "heartbeat", "ai"]) -> list[str]:
+        """Return the environment variables a feature still needs."""
+        required: dict[str, list[tuple[str, str]]] = {
+            "research": [("DATABASE_URL", self.database_url)],
+            "notify": [
+                ("TELEGRAM_BOT_TOKEN", self.telegram_bot_token),
+                ("TELEGRAM_CHAT_ID", self.telegram_chat_id),
+            ],
+            "backup": [
+                ("GOOGLE_OAUTH_CLIENT_ID", self.google_oauth_client_id),
+                ("GOOGLE_OAUTH_CLIENT_SECRET", self.google_oauth_client_secret),
+                ("GOOGLE_OAUTH_REFRESH_TOKEN", self.google_oauth_refresh_token),
+            ],
+            "heartbeat": [("HEALTHCHECKS_PING_URL", self.healthchecks_ping_url)],
+            "ai": [("GEMINI_API_KEY", self.gemini_api_key)],
+        }
+        return [name for name, value in required[feature] if not value]
+
+    def register_secrets(self) -> None:
+        """Register every secret with the redactor before any logging happens."""
+        for value in (
+            self.database_url,
+            self.telegram_bot_token,
+            self.gemini_api_key,
+            self.groq_api_key,
+            self.github_token,
+            self.google_oauth_client_secret,
+            self.google_oauth_refresh_token,
+            self.google_oauth_client_id,
+            self.healthchecks_ping_url,
+            self.restore_database_url,
+        ):
+            register_secret(value)
+        if self.telegram_bot_token and ":" in self.telegram_bot_token:
+            register_secret(self.telegram_bot_token.split(":", 1)[1])
+
+
+class WeightsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    technical_significance: float = Field(default=30, ge=0)
+    personal_usefulness: float = Field(default=25, ge=0)
+    availability_accessibility: float = Field(default=20, ge=0)
+    novelty: float = Field(default=15, ge=0)
+    evidence_quality: float = Field(default=10, ge=0)
+
+    @model_validator(mode="after")
+    def _must_total_100(self) -> "WeightsConfig":
+        total = (
+            self.technical_significance
+            + self.personal_usefulness
+            + self.availability_accessibility
+            + self.novelty
+            + self.evidence_quality
+        )
+        if abs(total - 100.0) > 0.01:
+            raise ValueError(f"priority weights must total 100, got {total}")
+        return self
+
+
+class AlertConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    min_priority_score: int = Field(default=40, ge=0, le=100)
+    min_confidence: float = Field(default=0.55, ge=0.0, le=1.0)
+    min_confidence_for_digest: float = Field(default=0.55, ge=0.0, le=1.0)
+    max_alerts_per_run: int = Field(default=5, ge=1, le=10)
+
+
+class ConfidenceConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    discard_below: float = Field(default=0.55, ge=0.0, le=1.0)
+    calibration_file: str = "confidence_thresholds.json"
+
+
+class SignalsConfig(BaseModel):
+    """Keyword signals used by the deterministic scorer/classifier."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    major_release: list[str] = Field(default_factory=list)
+    minor_update: list[str] = Field(default_factory=list)
+    capability: list[str] = Field(default_factory=list)
+    free_signal: list[str] = Field(default_factory=list)
+    open_source_signal: list[str] = Field(default_factory=list)
+    paid_signal: list[str] = Field(default_factory=list)
+    free_trial_signal: list[str] = Field(default_factory=list)
+    deprecation_signal: list[str] = Field(default_factory=list)
+
+
+class ScoringConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    weights: WeightsConfig = Field(default_factory=WeightsConfig)
+    alert: AlertConfig = Field(default_factory=AlertConfig)
+    confidence: ConfidenceConfig = Field(default_factory=ConfidenceConfig)
+    signals: SignalsConfig = Field(default_factory=SignalsConfig)
+    category_usefulness: dict[Category, float] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _usefulness_bounds(self) -> "ScoringConfig":
+        for key, value in self.category_usefulness.items():
+            if not 0.0 <= value <= 1.0:
+                raise ValueError(f"category_usefulness[{key}] must be within 0..1")
+        return self
+
+
+class CategorySpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str
+    description: str = ""
+    subcategories: list[str] = Field(default_factory=list)
+
+
+class CategoriesConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    categories: dict[Category, CategorySpec]
+
+
+class Calibration(BaseModel):
+    """Result of the labelled-threshold evaluation, if it has been run."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    calibrated: bool = False
+    threshold: float = 0.55
+    n_samples: int = 0
+    precision: float | None = None
+    recall: float | None = None
+    generated_at: str | None = None
+    dataset: str | None = None
+    note: str = "uncalibrated - using the configured default threshold"
+
+
+class ScheduleEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cron_utc: str
+    window_ist_start: str = ""
+    window_ist_end: str = ""
+    note: str = ""
+
+
+class SchedulePolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    research: ScheduleEntry
+    digest: ScheduleEntry
+    backup: ScheduleEntry
+    maintenance: ScheduleEntry
+
+
+class LimitsPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_alerts_per_run: int = Field(default=5, ge=1, le=10)
+    recovery_window_hours: int = Field(default=24, ge=1, le=72)
+    max_analyses_per_run: int = Field(default=40, ge=1, le=200)
+    alert_max_age_hours: int = Field(default=48, ge=1, le=720)
+    stale_after_minutes: int = Field(default=150, ge=30, le=1440)
+
+
+class Policy(BaseModel):
+    """Non-secret deployment policy from ``config/settings.yaml``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schedule: SchedulePolicy
+    limits: LimitsPolicy
+
+
+class AppConfig(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    settings: Settings
+    sources: SourceRegistry
+    scoring: ScoringConfig
+    categories: CategoriesConfig
+    policy: Policy
+    calibration: Calibration
+    paths: Paths
+
+    @property
+    def confidence_threshold(self) -> float:
+        """Operating confidence threshold - calibrated when available."""
+        if self.calibration.calibrated:
+            return self.calibration.threshold
+        return self.scoring.confidence.discard_below
+
+    @property
+    def min_priority(self) -> int:
+        return self.scoring.alert.min_priority_score
+
+    @property
+    def max_alerts_per_run(self) -> int:
+        """Alert cap: the strictest of policy file, scoring file and runtime env."""
+        return min(
+            self.policy.limits.max_alerts_per_run,
+            self.scoring.alert.max_alerts_per_run,
+            self.settings.max_alerts_per_run,
+        )
+
+    @property
+    def recovery_window_hours(self) -> int:
+        return self.policy.limits.recovery_window_hours
+
+    @property
+    def alert_max_age_hours(self) -> int:
+        return self.policy.limits.alert_max_age_hours
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        raise FileNotFoundError(f"missing configuration file: {path}")
+    with path.open("r", encoding="utf-8") as handle:
+        data = yaml.safe_load(handle) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} must contain a YAML mapping")
+    return data
+
+
+def _read_calibration(config_dir: Path, file_name: str) -> Calibration:
+    path = config_dir / file_name
+    if not path.exists():
+        return Calibration()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return Calibration(note="calibration file unreadable - using default threshold")
+    payload.setdefault("calibrated", True)
+    return Calibration.model_validate(payload)
+
+
+@lru_cache(maxsize=1)
+def load_config(config_dir: str | None = None) -> AppConfig:
+    """Load and validate the whole configuration surface exactly once."""
+    paths = resolve_paths(config_dir)
+    settings = Settings()
+    settings.register_secrets()
+
+    sources = SourceRegistry.model_validate(_read_yaml(paths.config_dir / "sources.yaml"))
+    problems = sources.validate_registry()
+    if problems:
+        raise ValueError("invalid source registry: " + "; ".join(problems))
+
+    scoring = ScoringConfig.model_validate(_read_yaml(paths.config_dir / "scoring.yaml"))
+    categories = CategoriesConfig.model_validate(_read_yaml(paths.config_dir / "categories.yaml"))
+    policy = Policy.model_validate(_read_yaml(paths.config_dir / "settings.yaml"))
+    calibration = _read_calibration(paths.config_dir, scoring.confidence.calibration_file)
+
+    return AppConfig(
+        settings=settings,
+        sources=sources,
+        scoring=scoring,
+        categories=categories,
+        policy=policy,
+        calibration=calibration,
+        paths=paths,
+    )
+
+
+def reset_cache() -> None:
+    load_config.cache_clear()
