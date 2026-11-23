@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Awaitable, Callable, Protocol
 
 from ..models.analysis import AnalysisResult
 from ..models.core import Provider
@@ -28,6 +28,7 @@ from ..utils.net import SafeHttpClient
 from ..utils.redact import GLOBAL_REDACTOR
 from .base import IntelligenceProvider, ProviderCall, ProviderError
 from .deterministic import DeterministicAnalyzer
+from .freeai import FreeAIProvider
 from .gemini import GeminiProvider
 from .groq import GroqProvider
 from .prompts import PROMPT_VERSION, build_user_prompt, prompt_fingerprint
@@ -88,6 +89,7 @@ class IntelligenceEngine:
         cache: AnalysisCache | None = None,
         metrics: MetricsSink | None = None,
         providers: list[IntelligenceProvider] | None = None,
+        freeai_usage_lookup: Callable[[], Awaitable[int]] | None = None,
     ) -> None:
         self._settings = settings
         self._client = client
@@ -100,6 +102,19 @@ class IntelligenceEngine:
             self._providers = providers
         else:
             chain: list[IntelligenceProvider] = []
+            if settings.freeai_api_key:
+                chain.append(
+                    FreeAIProvider(
+                        client,
+                        settings.freeai_api_key,
+                        model=settings.freeai_model,
+                        base_url=settings.freeai_base_url,
+                        max_output_tokens=settings.freeai_max_output_tokens,
+                        daily_token_budget=settings.freeai_daily_token_budget,
+                        max_calls_per_run=settings.freeai_max_calls_per_run,
+                        usage_lookup=freeai_usage_lookup,
+                    )
+                )
             if settings.gemini_api_key:
                 chain.append(
                     GeminiProvider(client, settings.gemini_api_key, pinned_model=settings.gemini_model)
@@ -204,7 +219,7 @@ class IntelligenceEngine:
         return result
 
     def _handle_failure(self, provider: str, error: ProviderError) -> None:
-        if error.kind in {"auth", "not_configured", "rate_limit"}:
+        if error.kind in {"auth", "not_configured", "rate_limit", "quota"}:
             self._disabled[provider] = error.kind
             self.stats.disabled[provider] = error.kind
             logger.info("provider_disabled_for_run", provider=provider, kind=error.kind)
@@ -252,7 +267,13 @@ def build_engine(
     *,
     cache: AnalysisCache | None = None,
     metrics: MetricsSink | None = None,
+    freeai_usage_lookup: Callable[[], Awaitable[int]] | None = None,
 ) -> IntelligenceEngine:
     return IntelligenceEngine(
-        settings=settings, signals=signals, client=client, cache=cache, metrics=metrics
+        settings=settings,
+        signals=signals,
+        client=client,
+        cache=cache,
+        metrics=metrics,
+        freeai_usage_lookup=freeai_usage_lookup,
     )

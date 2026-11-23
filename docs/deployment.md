@@ -72,8 +72,14 @@ that may contain unreleased-product details.
 
 | Provider | Console | Notes |
 |---|---|---|
-| Gemini | <https://aistudio.google.com/apikey> | primary; model id resolved at runtime from `/models` |
+| free.ai | <https://free.ai/api/> | preferred; OpenAI-compatible, `qwen7b`, **30K tokens/day**, 10 req/min, budget-capped in the adapter |
+| Gemini | <https://aistudio.google.com/apikey> | fallback; model id resolved at runtime from `/models` |
 | Groq | <https://console.groq.com/keys> | fallback; OpenAI-compatible |
+
+free.ai's daily pool is smaller than one busy research run, so the adapter enforces
+a rolling-24h token budget (`FREEAI_DAILY_TOKEN_BUDGET`, default 25,000) and a
+per-run call cap (`FREEAI_MAX_CALLS_PER_RUN`, default 2). When either is reached it
+raises `quota` and the router falls through to Gemini → Groq → deterministic.
 
 Both adapters list the models available to the key and pick the first supported id
 from a preference list, so a retired model id does not break the run. Set
@@ -112,6 +118,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `DATABASE_URL` | all jobs | yes |
 | `TELEGRAM_BOT_TOKEN` | research, digest, maintenance, backup | yes |
 | `TELEGRAM_CHAT_ID` | same | yes |
+| `FREEAI_API_KEY` | research | recommended |
 | `GEMINI_API_KEY` | research | recommended |
 | `GROQ_API_KEY` | research | recommended |
 | `HEALTHCHECKS_PING_URL` | research, maintenance | recommended |

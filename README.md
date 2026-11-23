@@ -14,10 +14,10 @@ Read this before trusting anything else in the repo.
 | Area | State |
 |---|---|
 | Source code, migrations, workflows, tests | **Implemented** |
-| Unit + failure + end-to-end suites | **Tested locally** — 275 passed, 20 skipped |
+| Unit + failure + end-to-end suites | **Tested locally** — 295 passed, 20 skipped |
 | Collectors against real endpoints | **Tested against real services** (24/24 responded, 436 entries on 2026-11-23) |
 | PostgreSQL integration tests | **Not executed here** — no database available; skipped |
-| Gemini / Groq / Telegram / Drive live contracts | **Not executed here** — no credentials; skipped |
+| free.ai / Gemini / Groq / Telegram / Drive live contracts | **Not executed here** — no credentials; skipped |
 | Cloud deployment | **Not deployed** — needs the owner's accounts and secrets |
 | PC-independence acceptance test | **NOT VERIFIED** — cannot be claimed until run with the PC off |
 

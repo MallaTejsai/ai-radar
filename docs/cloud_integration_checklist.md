@@ -34,7 +34,7 @@ python -m venv .venv
 python -m pip install --upgrade pip setuptools wheel
 pip install -r requirements.lock
 pip install -e .
-python -m pytest tests -q          # expect: 275 passed, 20 skipped
+python -m pytest tests -q          # expect: 295 passed, 20 skipped
 python -m compileall -q src        # expect: exit 0
 git status --short                 # expect: clean, no .env
 ```
@@ -79,19 +79,23 @@ Gate G2: one real test message, no other sends.
 
 ---
 
-## C–D. Gemini and Groq
+## C–D. free.ai, Gemini and Groq
 
 ```powershell
+$env:FREEAI_API_KEY = "<sk-free-key>"
 $env:GEMINI_API_KEY = "<key>"
 $env:GROQ_API_KEY = "<key>"
 python -m ai_radar doctor
 ```
 
-- [ ] `[PASS] Gemini <model>`.
-- [ ] `[PASS] Groq <model>`.
-- [ ] No billing account exists on either console.
+- [ ] `[PASS] free.ai reachable, resolved model qwen7b`.
+- [ ] `[PASS] Gemini <model>` (or WARN if you are not using it).
+- [ ] `[PASS] Groq <model>` (or WARN if you are not using it).
+- [ ] No billing account exists on any console.
+- [ ] You understand free.ai's 30K/day pool: the adapter stops at
+      `FREEAI_DAILY_TOKEN_BUDGET` and falls through, it does not overspend.
 
-Gate G3: both providers resolve a model id at runtime.
+Gate G3: the configured providers resolve a model id at runtime.
 
 ---
 
@@ -144,13 +148,14 @@ Gate G5: the names match `.github/workflows/*.yml` exactly.
 ## G. Migrations
 
 ```powershell
-python -m ai_radar migrate      # first run: ["001_initial_schema","002_runtime_state"]
+python -m ai_radar migrate      # first run: ["001_initial_schema","002_runtime_state","003_freeai_provider"]
 python -m ai_radar migrate      # second run: []
 ```
 
-- [ ] `schema_migrations` has exactly two rows.
+- [ ] `schema_migrations` has exactly three rows.
 - [ ] 13 tables exist (9 required + `analysis_cache`, `provider_usage`,
       `system_state`, `schema_migrations`).
+- [ ] `analysis_results_provider_check` accepts `freeai`.
 
 Then, non-destructively:
 

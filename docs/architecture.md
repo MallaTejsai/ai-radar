@@ -13,11 +13,13 @@ GitHub Actions (cron)                    Supabase PostgreSQL            Google D
 └────────────────────┘  │   └─────┬─────┘                    │               │
                         │         │                          │               │
                    Telegram ◀─────┘                          │        OAuth2 refresh
-                   Bot API          Gemini → Groq → rules    │        (drive.file)
+                   Bot API          free.ai→Gemini→Groq      │        (drive.file)
                                     (free tiers only)        │
                                                              │
                         healthchecks.io  ◀── one ping after a successful run
 ```
+
+Provider order: **free.ai → Gemini → Groq → deterministic**.
 
 ## Module map
 

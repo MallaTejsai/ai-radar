@@ -1,7 +1,8 @@
-"""Replaceable intelligence providers (Gemini -> Groq -> deterministic)."""
+"""Replaceable intelligence providers (free.ai -> Gemini -> Groq -> deterministic)."""
 
 from .base import IntelligenceProvider, ProviderCall, ProviderError
 from .deterministic import DeterministicAnalyzer
+from .freeai import FreeAIProvider
 from .gemini import GeminiProvider
 from .groq import GroqProvider
 from .prompts import PROMPT_VERSION, build_user_prompt, prompt_fingerprint, sanitize_untrusted
@@ -11,6 +12,7 @@ __all__ = [
     "AnalysisCache",
     "DeterministicAnalyzer",
     "EngineStats",
+    "FreeAIProvider",
     "GeminiProvider",
     "GroqProvider",
     "IntelligenceEngine",

@@ -76,31 +76,44 @@ restore.
 A paused project means failed runs. Hourly activity keeps it awake; if it does
 pause, resume it in the dashboard and run `maintenance`.
 
-## 4. Gemini and Groq
+## 4. free.ai, Gemini and Groq
 
 Per run the pipeline analyses at most `max_analyses_per_run = 40` discoveries
 (typical: 0–10 new items per hour across 24 sources).
 
-| Scenario | Gemini requests/day | Verdict |
-|---|---|---|
-| Quiet day (2 new/hour) | ≈ 30 | far inside any free tier |
-| Busy launch day (10/hour) | ≈ 150 | usually inside |
-| Worst case (40 × 15) | 600 | may exceed a model's RPD |
+### free.ai (preferred, budget-capped)
 
-Handling is automatic and does not spend money:
+The free plan is **30,000 tokens/day and 10 requests/minute**, one shared pool for
+the website and the API. One analysis costs roughly 1,000–1,800 tokens, so the pool
+is about 15–25 analyses per day — less than one busy run.
 
-1. Gemini returns `429` → the provider is marked rate-limited for the run;
-2. the router falls through to Groq (≈1,000 RPD on `gpt-oss-120b`);
-3. if both fail, the deterministic analyser produces the structured fields without
-   a model.
+The adapter therefore enforces:
 
-The run still completes, marked `degraded`. `maintenance` prints per-provider usage
-for the day from the `provider_usage` table, so you can see how close you are
-without opening two consoles.
+- `FREEAI_DAILY_TOKEN_BUDGET` (default 25,000) over a rolling 24-hour window,
+  computed from `provider_usage`;
+- `FREEAI_MAX_CALLS_PER_RUN` (default 2);
+- `402` from the API is classified as `quota` and disables the provider for the run.
 
-The adapters resolve model ids at runtime from each provider's `/models` endpoint,
-so a retired model does not turn into a hard failure. Pin `GEMINI_MODEL` /
-`GROQ_MODEL` only if you need reproducibility.
+At 2 calls/run and 15 runs/day the theoretical maximum is 30 calls, but the token
+budget will stop it much earlier on long prompts. That is deliberate: the pool must
+last the day, not the first busy hour.
+
+### Fallback chain
+
+1. free.ai while budget remains;
+2. Gemini (per-model RPM/TPM/RPD free tier);
+3. Groq (≈1,000 RPD on `gpt-oss-120b`);
+4. the deterministic analyser, which needs no model at all.
+
+A `429` marks a provider rate-limited for the run; `402` marks free.ai quota-
+exhausted; two `unavailable` failures disable a provider for the run. The run still
+completes, marked `degraded`, and `maintenance` prints per-provider usage for the
+day from `provider_usage`.
+
+The adapters resolve model ids at runtime from each provider's `/models` endpoint
+(free.ai uses the configured `FREEAI_MODEL`, default `qwen7b`), so a retired model
+does not turn into a hard failure. Pin `GEMINI_MODEL` / `GROQ_MODEL` only if you
+need reproducibility.
 
 ## 5. Google Drive
 

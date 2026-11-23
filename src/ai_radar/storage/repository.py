@@ -844,6 +844,27 @@ class Repository:
             for row in rows
         }
 
+    async def provider_tokens_last_24h(self, provider: str) -> int:
+        """Billed tokens for a provider in the trailing 24 hours.
+
+        Rolling rather than calendar-day on purpose: free.ai's reset timezone is not
+        documented, and a rolling window can only under-spend the pool.
+        """
+        async with self._db.transaction() as cursor:
+            await cursor.execute(
+                """
+                select coalesce(
+                           sum(coalesce(prompt_tokens, 0) + coalesce(completion_tokens, 0)), 0
+                       ) as n
+                from provider_usage
+                where provider = %s
+                  and occurred_at > now() - interval '24 hours'
+                """,
+                (provider,),
+            )
+            row = await cursor.fetchone()
+        return int(row["n"]) if row else 0
+
     async def quota_used_today(self, provider: str) -> int:
         async with self._db.transaction() as cursor:
             await cursor.execute(

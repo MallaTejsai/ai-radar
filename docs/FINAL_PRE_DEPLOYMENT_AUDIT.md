@@ -101,7 +101,7 @@ The uninstalled run is the important one: it proves CI does not depend on an
 accidental local install.
 
 After the G0 safety guard was added (the destructive Postgres suite now refuses a
-non-disposable database), the current suite is **275 passed, 20 skipped**.
+non-disposable database), the current suite is **295 passed, 20 skipped**.
 The 267 figures above are the run recorded during the audit itself.
 
 ### 3.2 Skipped tests (not counted as passes)
@@ -181,7 +181,7 @@ secret-shaped path/query segments. This is the root-cause half of finding 4.
 | Checks | closed enums for tier, method, pricing, verdict, status, delivery state; priority 0–100; confidence 0–1; non-negative counters |
 | Indexes | category+priority, discovered_at, title_fingerprint, status+verdict, dispatchable deliveries, run history, backup history, provider usage |
 | Timestamps | all `timestamptz`; `updated_at` maintained by trigger on sources/discoveries/deliveries |
-| Ordering | `001` creates the memory schema, `002` the runtime tables; filename order is deterministic |
+| Ordering | `001` creates the memory schema, `002` the runtime tables, `003` widens the provider CHECK to include free.ai; filename order is deterministic |
 | Idempotency | `IF NOT EXISTS` throughout; triggers dropped and recreated |
 | Checksum guard | editing an applied migration raises `MigrationError` instead of diverging silently |
 
@@ -249,6 +249,23 @@ with mock transports; no real API call was made. **BLOCKED** on the keys.
 Edge cases worth knowing: a model that rejects `json_object` returns 400 and is
 treated as `unavailable`; a cached deterministic analysis is reused for the same
 prompt fingerprint until the cache is pruned (45 days), even after keys are added.
+
+### free.ai (added 2026-11-24, after the audit snapshot)
+
+| Check | Finding |
+|---|---|
+| Endpoint | `POST https://api.free.ai/v1/chat/`, OpenAI-compatible |
+| Auth | `Authorization: Bearer sk-free-...` |
+| Models | self-hosted `qwen7b` (default, documented) plus external ids from `/v1/models` |
+| Free allowance | 30,000 tokens/day, 10 requests/minute, `402` when exhausted |
+| Structured output | not documented; prompt-constrained JSON + Pydantic validation |
+| Budget | rolling-24h `FREEAI_DAILY_TOKEN_BUDGET` (25,000 default) and 2 calls/run |
+| Fallback | free.ai → Gemini → Groq → deterministic |
+| Status | **PARTIAL** — adapter unit-tested against a mock transport; no live key test (BLOCKED) |
+
+The daily pool cannot carry the full hourly pipeline. It is a budget-capped
+preferred provider, not a replacement for Gemini/Groq; this is a deliberate
+capability judgement, not a claim that 30K tokens/day is sufficient.
 
 ---
 

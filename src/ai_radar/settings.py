@@ -57,6 +57,13 @@ class Settings(BaseSettings):
     telegram_chat_id: str = ""
 
     # --- intelligence providers (free tiers) ---
+    #: free.ai (OpenAI-compatible). 30K tokens/day on the free plan, 10 req/min.
+    freeai_api_key: str = ""
+    freeai_model: str = "qwen7b"
+    freeai_base_url: str = "https://api.free.ai"
+    freeai_daily_token_budget: int = Field(default=25_000, ge=1_000, le=30_000)
+    freeai_max_calls_per_run: int = Field(default=2, ge=1, le=10)
+    freeai_max_output_tokens: int = Field(default=800, ge=100, le=2_000)
     gemini_api_key: str = ""
     groq_api_key: str = ""
     #: Optional model pins. Empty means "resolve from the live API" (recommended).
@@ -113,6 +120,7 @@ class Settings(BaseSettings):
         for value in (
             self.database_url,
             self.telegram_bot_token,
+            self.freeai_api_key,
             self.gemini_api_key,
             self.groq_api_key,
             self.github_token,

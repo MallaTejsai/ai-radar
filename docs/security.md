@@ -10,7 +10,7 @@ unattended. The threat model follows from that.
 | Supabase DSN | GitHub secret | full read/write of research memory |
 | Telegram bot token | GitHub secret | anyone can post to your chat as the bot |
 | Google refresh token | GitHub secret | access to files this app created in Drive |
-| Gemini / Groq keys | GitHub secret | quota theft, billing if a paid tier were enabled |
+| free.ai / Gemini / Groq keys | GitHub secret | quota theft, billing if a paid tier were enabled |
 | GitHub token | automatic, read-only | repository metadata only |
 | The repository itself | GitHub | code tampering, workflow changes |
 
@@ -123,7 +123,7 @@ returns is executed.
 
 ### Cost safety as a security control
 
-There is no code path that can enable a paid API. If Gemini and Groq both fail,
+There is no code path that can enable a paid API. If every configured provider fails,
 the deterministic analyser runs. A misconfigured provider cannot create a bill.
 
 ## 3. Recommended hardening not enabled by default

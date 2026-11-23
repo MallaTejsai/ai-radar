@@ -21,7 +21,7 @@ from typing import Any, AsyncIterator
 import yaml
 
 from .collectors import collect_all
-from .intelligence import GeminiProvider, GroqProvider, IntelligenceEngine, ProviderError
+from .intelligence import FreeAIProvider, GeminiProvider, GroqProvider, IntelligenceEngine, ProviderError
 from .models.core import RunStatus
 from .notifications import DeliveryDispatcher, TelegramClient, TelegramError
 from .operations import (
@@ -106,6 +106,7 @@ async def build_context(
             client=http,
             cache=repo,
             metrics=repo,
+            freeai_usage_lookup=repo.provider_tokens_last_24h if repo is not None else None,
         )
         verifier = EvidenceVerifier(http, config.scoring.signals)
 
@@ -412,15 +413,37 @@ async def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
                 if db is not None:
                     await db.close()
 
-        # Intelligence providers
-        for label, key, factory in (
-            ("Gemini", settings.gemini_api_key, GeminiProvider),
-            ("Groq", settings.groq_api_key, GroqProvider),
-        ):
+        # Intelligence providers, in the same order the router uses.
+        factories = (
+            (
+                "free.ai",
+                settings.freeai_api_key,
+                lambda http, key: FreeAIProvider(
+                    http,
+                    key,
+                    model=settings.freeai_model,
+                    base_url=settings.freeai_base_url,
+                    max_output_tokens=settings.freeai_max_output_tokens,
+                    daily_token_budget=settings.freeai_daily_token_budget,
+                    max_calls_per_run=settings.freeai_max_calls_per_run,
+                ),
+            ),
+            (
+                "Gemini",
+                settings.gemini_api_key,
+                lambda http, key: GeminiProvider(http, key, pinned_model=settings.gemini_model),
+            ),
+            (
+                "Groq",
+                settings.groq_api_key,
+                lambda http, key: GroqProvider(http, key, pinned_model=settings.groq_model),
+            ),
+        )
+        for label, key, factory in factories:
             if not key:
                 record(label, False, "API key not set", blocking=False)
                 continue
-            provider = factory(ctx.http, key, pinned_model="")
+            provider = factory(ctx.http, key)
             try:
                 model = await provider.resolve_model()
                 record(label, True, f"reachable, resolved model {model}")

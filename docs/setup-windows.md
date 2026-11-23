@@ -91,6 +91,7 @@ never paste its contents into a chat, an issue or a commit.
 | `DATABASE_URL` | Supabase → Connect → **Shared pooler, session mode** (port `5432`, user `postgres.<ref>`). Keep `sslmode=require`. Port `6543` is the transaction pooler and is refused: no prepared statements, no session advisory lock. |
 | `TELEGRAM_BOT_TOKEN` | Telegram → `@BotFather` → `/newbot` |
 | `TELEGRAM_CHAT_ID` | Message your bot, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and read `result[0].message.chat.id` |
+| `FREEAI_API_KEY` | <https://free.ai/api/> — free plan 30K tokens/day; optional but preferred when present |
 | `GEMINI_API_KEY` | <https://aistudio.google.com/apikey> |
 | `GROQ_API_KEY` | <https://console.groq.com/keys> |
 | `GITHUB_TOKEN` | GitHub → Settings → Developer settings → Personal access tokens (read-only, public repo scope is enough) |
@@ -102,7 +103,7 @@ never paste its contents into a chat, an issue or a commit.
 
 ```powershell
 python -m compileall -q src                 # syntax across every module
-python -m pytest tests -q                   # offline suite: 275 passed, 20 skipped
+python -m pytest tests -q                   # offline suite: 295 passed, 20 skipped
 ai-radar sources --validate                 # 24 sources, 7 categories, no problems
 ai-radar doctor                             # PASS/FAIL/WARN per integration
 ai-radar collect --source openai_news       # one real collector, nothing persisted

@@ -60,7 +60,7 @@ unused `source_checkpoints` table.
 | 16 | Independent heartbeat | `operations/heartbeat.py`, healthchecks.io | `test_backup_and_lock.py` partially | Implemented, not deployed |
 | 17 | Secrets, SSRF, injection resistance, least privilege | `utils/redact.py`, `utils/net.py`, `intelligence/prompts.py`, workflow `permissions` | `test_net.py`, `test_prompts.py`, `docs/security.md` | Implemented, tested locally |
 | 18 | ₹0 cost control, no paid fallback | `config/settings.yaml`, provider chain | `docs/cost-model.md` | Implemented, limits verified 2026-11-23 |
-| 19 | Unit, integration, failure, end-to-end tests | `tests/unit`, `integration`, `failure`, `evaluation` | 275 passed, 20 skipped (local) | Implemented, partially executed |
+| 19 | Unit, integration, failure, end-to-end tests | `tests/unit`, `integration`, `failure`, `evaluation` | 295 passed, 20 skipped (local) | Implemented, partially executed |
 | 20 | Project structure | tree matches the brief, with `__main__.py` added | `find`/`ls` | Implemented |
 | 22 | PC-independence acceptance test | procedure in `docs/deployment.md` §10 | none | **NOT VERIFIED** |
 | 23 | Documentation set | `docs/*` | this repository | Implemented |

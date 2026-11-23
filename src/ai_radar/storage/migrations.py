@@ -68,7 +68,9 @@ async def apply_migrations(database: Database, directory: Path | None = None) ->
                 )
             continue
 
-        sql = path.read_text(encoding="utf-8")
+        # utf-8-sig: a BOM at the start of a SQL file is a syntax error on the
+        # server, and editors on Windows add one silently.
+        sql = path.read_text(encoding="utf-8-sig")
         logger.info("migration_applying", version=version, bytes=len(sql))
         try:
             async with database.transaction() as cursor:

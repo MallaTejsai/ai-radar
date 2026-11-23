@@ -242,10 +242,23 @@ def _schema_checks(conn: psycopg.Connection, report: Report) -> None:
 
         cur.execute("select version, checksum from schema_migrations order by version")
         migrations = [row["version"] for row in cur.fetchall()]
+        expected_migrations = {
+            "001_initial_schema",
+            "002_runtime_state",
+            "003_freeai_provider",
+        }
+        report.add("migrations", expected_migrations <= set(migrations), migrations)
+
+        cur.execute(
+            "select pg_get_constraintdef(oid) as definition from pg_constraint "
+            "where conname = 'analysis_results_provider_check'"
+        )
+        row = cur.fetchone()
+        definition = str(row["definition"]) if row else ""
         report.add(
-            "migrations",
-            {"001_initial_schema", "002_runtime_state"} <= set(migrations),
-            migrations,
+            "provider constraint",
+            "freeai" in definition,
+            "freeai allowed" if "freeai" in definition else "free.ai is still rejected",
         )
 
 

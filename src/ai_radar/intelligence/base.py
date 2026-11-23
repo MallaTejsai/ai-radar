@@ -15,6 +15,7 @@ class ProviderError(RuntimeError):
     ``kind`` drives fallback and health accounting:
       auth             - key missing/invalid (configuration problem, do not retry)
       rate_limit       - 429; honour ``retry_after`` or fall back
+      quota            - the provider's free allowance is exhausted (e.g. free.ai 402)
       unavailable      - 5xx / timeout / transport
       invalid_response - the response could not be validated
       not_configured   - no credential present

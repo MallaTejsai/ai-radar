@@ -94,6 +94,7 @@ class RunStatus(StrEnum):
 class Provider(StrEnum):
     """Intelligence providers in mandated priority order."""
 
+    FREEAI = "freeai"
     GEMINI = "gemini"
     GROQ = "groq"
     DETERMINISTIC = "deterministic"

@@ -43,6 +43,19 @@ The test message is the only message you should send before step I.
 
 ---
 
+## C1. free.ai API key (preferred provider)
+
+| Field | Detail |
+|---|---|
+| **Action** | Create a free account at <https://free.ai>, generate an `sk-free-` key, set `FREEAI_API_KEY`. Default model is `qwen7b`; the free plan allows 30,000 tokens/day and 10 requests/minute. |
+| **Expected** | `doctor` shows `[PASS] free.ai reachable, resolved model qwen7b`; a research run stores `analysis_results.provider = 'freeai'` until the budget is reached. |
+| **Verify** | `select provider, count(*) from analysis_results group by 1;` and `select sum(coalesce(prompt_tokens,0)+coalesce(completion_tokens,0)) from provider_usage where provider='freeai' and occurred_at > now() - interval '24 hours';` |
+| **Common failure** | `402` — daily pool exhausted (expected on a busy day; the router falls through). `401` — bad key. `400` — model id not available; check `GET /v1/models`. |
+| **Recovery** | Wait for the pool to reset (the adapter uses a rolling 24h window), lower `FREEAI_MAX_CALLS_PER_RUN`, or rely on Gemini/Groq/deterministic. Never add a paid plan without approval. |
+
+The adapter never spends money: free.ai's plan is token-only and there is no paid
+fallback in the codebase.
+
 ## C. Gemini API key
 
 | Field | Detail |
@@ -109,7 +122,7 @@ Never commit `.env`; it is git-ignored for a reason.
 | Field | Detail |
 |---|---|
 | **Action** | Either local `python -m ai_radar migrate`, or push to `main` and let the `migrations` job in `tests.yml` run it (it is skipped when the secret is absent). |
-| **Expected** | `schema_migrations` has `001_initial_schema` and `002_runtime_state`; 13 tables exist (9 required + `analysis_cache`, `provider_usage`, `system_state`, `schema_migrations`). |
+| **Expected** | `schema_migrations` has `001_initial_schema`, `002_runtime_state` and `003_freeai_provider`; 13 tables exist (9 required + `analysis_cache`, `provider_usage`, `system_state`, `schema_migrations`). |
 | **Verify** | `select table_name from information_schema.tables where table_schema='public' order by 1;` and `select version, checksum from schema_migrations order by 1;` |
 | **Common failure** | `extension "pgcrypto" is not available`; permission denied (not the owner); checksum drift after editing an applied file; a partial apply after a dropped connection. |
 | **Recovery** | Rerun — each file is a transaction and idempotent. Never edit an applied migration; add a new one. If the schema is corrupt, restore the last `VALIDATED` backup into a fresh database. |
