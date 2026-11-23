@@ -214,9 +214,12 @@ design: the docs state prepared statements are unsupported and session-level sta
 - `.env.example`, `deployment.md` and `setup-windows.md` were corrected.
 - 5 unit tests pin the behaviour.
 
-**Fresh-install execution: NOT_TESTED.** No PostgreSQL instance was available. The
-SQL is idempotent and transactional by inspection, but that is not the same as a
-green `migrate` against Supabase.
+**Fresh-install execution: PASS (2026-11-24).** A fresh Supabase project was
+migrated and verified: 3 migrations applied, second run empty, 13 tables, all
+named indexes and unique/foreign-key constraints, provider CHECK accepts
+`freeai`, checkpoint update and atomic claim exercised inside a rolled-back
+transaction, zero leftover rows. The destructive 16-test suite still requires a
+disposable database and remains BLOCKED.
 
 ---
 
@@ -454,7 +457,7 @@ resource.
 
 | # | Blocker | Owner action | Blocks |
 |---|---|---|---|
-| 1 | No Supabase project / DSN | create project, use session pooler 5432 | migrations, persistence, DB tests |
+| 1 | ~~No Supabase project / DSN~~ **resolved 2026-11-24** | session pooler 5432 connected; migrations and verifier passed | destructive DB suite only |
 | 2 | No Telegram bot | BotFather, chat id, private chat | delivery, digest |
 | 3 | No Gemini key | AI Studio | primary analysis |
 | 4 | No Groq key | Groq console | fallback analysis |

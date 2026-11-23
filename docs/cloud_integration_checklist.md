@@ -52,10 +52,10 @@ $env:DATABASE_URL = "postgresql://postgres.<ref>:<password>@aws-0-<region>.poole
 python -m ai_radar doctor     # [PASS] database
 ```
 
-- [ ] Port is **5432**, not 6543. The app refuses 6543 by design.
-- [ ] `sslmode=require` is present.
-- [ ] `doctor` shows `[PASS] database`.
-- [ ] After migrations: `python scripts/verify_database.py` prints
+- [x] Port is **5432**, not 6543. The app refuses 6543 by design.
+- [x] `sslmode=require` is present.
+- [x] `doctor --database-only` shows `[PASS] database`.
+- [x] After migrations: `python scripts/verify_database.py` prints
       `RESULT: PASS — schema and write paths verified; no rows were left behind.`
       It inserts, updates and claims inside one transaction and rolls it back.
 
@@ -152,10 +152,10 @@ python -m ai_radar migrate      # first run: ["001_initial_schema","002_runtime_
 python -m ai_radar migrate      # second run: []
 ```
 
-- [ ] `schema_migrations` has exactly three rows.
-- [ ] 13 tables exist (9 required + `analysis_cache`, `provider_usage`,
+- [x] `schema_migrations` has exactly three rows.
+- [x] 13 tables exist (9 required + `analysis_cache`, `provider_usage`,
       `system_state`, `schema_migrations`).
-- [ ] `analysis_results_provider_check` accepts `freeai`.
+- [x] `analysis_results_provider_check` accepts `freeai`.
 
 Then, non-destructively:
 
@@ -163,7 +163,7 @@ Then, non-destructively:
 python scripts/verify_database.py
 ```
 
-- [ ] Every check `PASS`; `RESULT: PASS`; no probe rows left behind.
+- [x] Every check `PASS`; `RESULT: PASS`; no probe rows left behind.
 
 Gate G6: fresh schema applied, idempotent, and the write paths verified without
 leaving data behind.
@@ -175,14 +175,14 @@ record the password or the full DSN.
 
 | Field | Value |
 |---|---|
-| Date (UTC) | |
+| Date (UTC) | 2026-11-23 20:02 UTC (2026-11-24 01:32 IST) |
 | Target (masked) | `postgres.***@aws-***.pooler.supabase.com:5432/postgres` |
-| `doctor` database check | |
-| Migrations applied | |
-| `verify_database.py` result | |
-| Integration tests (dedicated test DB) | |
-| Problems | |
-| Next user action | |
+| `doctor` database check | PASS — database connected; 3 migrations applied; exit 0 |
+| Migrations applied | `001_initial_schema`, `002_runtime_state`, `003_freeai_provider`; second run `[]` |
+| `verify_database.py` result | PASS — 13 tables, all indexes/constraints/FKs, checkpoint + atomic claim + duplicate rejection, 0 leftover rows |
+| Integration tests (dedicated test DB) | BLOCKED — 16 destructive tests skipped; no disposable test database |
+| Problems | none |
+| Next user action | approve the next gate (Telegram or AI provider); G0 database is verified |
 
 ---
 

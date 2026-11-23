@@ -16,7 +16,8 @@ Read this before trusting anything else in the repo.
 | Source code, migrations, workflows, tests | **Implemented** |
 | Unit + failure + end-to-end suites | **Tested locally** — 295 passed, 20 skipped |
 | Collectors against real endpoints | **Tested against real services** (24/24 responded, 436 entries on 2026-11-23) |
-| PostgreSQL integration tests | **Not executed here** — no database available; skipped |
+| PostgreSQL migrations + non-destructive verifier | **Executed against Supabase** (2026-11-24) — 3 migrations, 13 tables, 0 leftover rows |
+| Destructive PostgreSQL integration suite | **Blocked** — needs a disposable test database; 16 tests skipped |
 | free.ai / Gemini / Groq / Telegram / Drive live contracts | **Not executed here** — no credentials; skipped |
 | Cloud deployment | **Not deployed** — needs the owner's accounts and secrets |
 | PC-independence acceptance test | **NOT VERIFIED** — cannot be claimed until run with the PC off |
