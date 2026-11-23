@@ -117,5 +117,11 @@ PostgreSQL.
   persisted and are re-collected next run.
 - Backups carry their SHA-256 in Drive `appProperties` and a `tables_sha256` inside
   the payload. A backup without a checksum is refused on restore.
+- The database must be reached through the shared pooler in **session mode** (port
+  5432) or directly: the run lock is session-scoped and psycopg prepares
+  statements, neither of which survives a transaction pooler. Port 6543 is refused
+  at startup.
+- Internal staleness is schedule-aware: the latest eligible slot plus a 60-minute
+  grace, so the deliberate 22:00–08:00 gap is not an incident.
 - The confidence threshold (0.57) was derived from a 24-case seed set, not a
-  statistically valid study. See `docs/cost-model.md`.
+  statistically valid study. See `FINAL_PRE_DEPLOYMENT_AUDIT.md` §10.

@@ -8,8 +8,10 @@ pipeline fails loudly rather than pretending to remember things.
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
+from urllib.parse import urlsplit
 
 import psycopg
 from psycopg import AsyncConnection, AsyncCursor
@@ -25,6 +27,38 @@ class DatabaseError(RuntimeError):
     """Raised when the database cannot be reached or a statement fails."""
 
 
+def _reject_transaction_pooler(dsn: str) -> None:
+    """Refuse a transaction-pooler DSN unless the operator opts in.
+
+    Supabase's shared pooler in transaction mode (port 6543) does not support
+    prepared statements, and it cannot hold a session-scoped advisory lock: the
+    next statement may run on a different backend, so ``pg_advisory_unlock`` can
+    miss the connection that owns the lock. This project relies on both, so a
+    6543 DSN would fail with prepared-statement errors and leak the run lock,
+    making every later run exit ``skipped_locked``.
+
+    Session mode on the same shared pooler (port 5432) supports both and is
+    reachable over IPv4, which GitHub-hosted runners require.
+    """
+    if os.environ.get("AI_RADAR_ALLOW_TRANSACTION_POOLER") == "1":
+        return
+    try:
+        parts = urlsplit(dsn)
+    except ValueError:
+        return
+    if parts.scheme not in ("postgres", "postgresql"):
+        return
+    if parts.port != 6543:
+        return
+    raise DatabaseError(
+        "port 6543 is a transaction-mode pooler: prepared statements and session "
+        "advisory locks are not supported there. Use the Supabase shared pooler in "
+        "session mode (port 5432) or the direct connection. Set "
+        "AI_RADAR_ALLOW_TRANSACTION_POOLER=1 only if you have disabled prepared "
+        "statements and replaced the run lock."
+    )
+
+
 class Database:
     """Thin async wrapper around a bounded connection pool."""
 
@@ -38,6 +72,7 @@ class Database:
     ) -> None:
         if not dsn:
             raise DatabaseError("DATABASE_URL is not configured")
+        _reject_transaction_pooler(dsn)
         self._dsn = dsn
         self._min_size = min_size
         self._max_size = max_size
@@ -114,6 +149,10 @@ class RunLock:
     GitHub Actions can start two runs within seconds of each other (schedule plus
     manual dispatch, or a delayed run overlapping the next slot). The lock makes
     the second run exit immediately instead of double-sending notifications.
+
+    The lock is held on one server backend for the whole run, so the database must
+    be reached in session mode (shared pooler port 5432 or a direct connection),
+    never through a transaction pooler.
     """
 
     def __init__(self, database: Database, name: str, *, timeout_seconds: int = 20) -> None:

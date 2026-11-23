@@ -20,11 +20,15 @@ from ..models.run import HeartbeatSnapshot
 from ..models.core import RunStatus
 from ..utils.logging import get_logger
 from ..utils.net import FetchError, SafeHttpClient
-from ..utils.timeutil import utcnow
+from ..utils.timeutil import parse_datetime, research_slots_between, to_utc, utcnow
 
 logger = get_logger(__name__)
 
 STATE_KEY = "heartbeat"
+
+#: How long the most recent scheduled slot is allowed to take before its absence
+#: counts as a failure. GitHub cron can be delayed by tens of minutes.
+SLOT_GRACE_MINUTES = 60
 
 
 class HeartbeatReporter:
@@ -102,8 +106,8 @@ class HeartbeatReporter:
 
         if stale:
             problems.append(
-                "no successful research run within "
-                f"{self._stale_after} minutes (last: {last_success})"
+                "the latest scheduled research slot has no successful run "
+                f"(last success: {last_success}; threshold is now schedule-aware)"
             )
         if overview.get("unknown_deliveries", 0):
             problems.append(
@@ -126,12 +130,34 @@ class HeartbeatReporter:
         }
 
     def _is_stale(self, last_success: datetime | None) -> bool:
+        """Whether the scheduled research window has missed a run.
+
+        A fixed "now - N minutes" test is wrong for a system that is deliberately
+        idle overnight: the 06:45 maintenance job would page the owner every
+        morning because the last successful run was 22:30. Staleness is therefore
+        measured against the most recent slot that should already have completed,
+        with a grace period for a late cron start.
+        """
         if last_success is None:
             return True
         if isinstance(last_success, str):
-            from ..utils.timeutil import parse_datetime
-
             last_success = parse_datetime(last_success)
             if last_success is None:
                 return True
-        return last_success < utcnow() - timedelta(minutes=self._stale_after)
+        last_success = to_utc(last_success)
+        now = utcnow()
+
+        slots = research_slots_between(now - timedelta(hours=48), now)
+        if not slots:
+            # No scheduled slot in the lookback: fall back to the plain threshold.
+            return last_success < now - timedelta(minutes=self._stale_after)
+
+        latest = slots[-1]
+        grace = timedelta(minutes=SLOT_GRACE_MINUTES)
+        # Only slots whose grace period has elapsed can be judged. With hourly
+        # slots, comparing against the newest slot would always be inside its own
+        # grace window and staleness would never fire.
+        eligible = [slot for slot in slots if slot + grace <= now]
+        if not eligible:
+            return False
+        return last_success < eligible[-1]

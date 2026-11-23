@@ -19,6 +19,7 @@ from typing import Mapping
 from ..models.core import DeliveryStatus
 from ..models.delivery import DispatchOutcome
 from ..utils.logging import get_logger
+from ..utils.redact import scrub
 from ..utils.text import stable_sha256
 from .format import build_alert_message
 from .telegram import TelegramClient, TelegramError
@@ -114,7 +115,10 @@ class DeliveryDispatcher:
         )
 
         if exc.ambiguous:
-            await self._repo.mark_delivery_unknown(delivery_id, str(exc))
+            # Telegram errors embed the request URL, which contains the bot token.
+            # The log processor redacts it, but this text is written to the
+            # database and then exported in backups, so it must be scrubbed here.
+            await self._repo.mark_delivery_unknown(delivery_id, scrub(str(exc)))
             outcome.unknown += 1
             return "previous send outcome unknown - paused to avoid a duplicate"
 
@@ -135,12 +139,14 @@ class DeliveryDispatcher:
 
         if exc.kind == "bad_request":
             # Permanent for this message: retrying would fail identically.
-            await self._repo.mark_delivery_unknown(delivery_id, f"permanent: {exc}")
+            await self._repo.mark_delivery_unknown(delivery_id, scrub(f"permanent: {exc}"))
             outcome.unknown += 1
             return None
 
         delay = int(min(60 * (2 ** max(0, intent.attempts - 1)), MAX_BACKOFF_SECONDS))
-        await self._repo.defer_delivery(delivery_id, delay_seconds=delay, reason=str(exc))
+        await self._repo.defer_delivery(
+            delivery_id, delay_seconds=delay, reason=scrub(str(exc))
+        )
         outcome.retry_wait += 1
         return None
 

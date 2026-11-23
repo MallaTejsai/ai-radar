@@ -1,5 +1,10 @@
 # Final engineering verification report
 
+> **Historical record (2026-11-23).** This report is superseded by
+> [FINAL_PRE_DEPLOYMENT_AUDIT.md](FINAL_PRE_DEPLOYMENT_AUDIT.md) (2026-11-24).
+> Test counts and statuses below reflect the earlier audit; do not use them as
+> current evidence.
+
 **Build:** AI Radar V1.0
 **Verification date:** 2026-11-23 (UTC) / 2026-11-24 00:09 IST
 **Environment:** Windows 11, Python 3.13.15, PowerShell 5.1, no database and no

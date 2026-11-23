@@ -57,7 +57,9 @@ storage quota, so it cannot own files in your Drive.
    left in *Testing* issues refresh tokens that expire after **7 days**, which would
    break the weekly backup a week after setup with `invalid_grant`.
    An unverified app is fine for personal use; Google shows a warning you can
-   dismiss via *Advanced*.
+   dismiss via *Advanced*. Publishing does not make the token permanent: a user
+   revocation, a password change or long inactivity can still invalidate it, and
+   the weekly failure is the signal.
 5. **Credentials → Create credentials → OAuth client ID → Desktop app.** Copy the
    client id and secret.
 6. Run the helper on the PC:

@@ -1,0 +1,260 @@
+# Cloud integration checklist
+
+A tick-box runbook for the first deployment. Detailed failure handling lives in
+[pre_deployment_audit.md](pre_deployment_audit.md); this page is the order of
+operations and the gates between them.
+
+**Rule:** do not tick a box because the command was typed. Tick it when the stated
+evidence exists. Nothing here has been executed against real services yet.
+
+```
+[ ] 0. Pre-flight
+[ ] A. Supabase project and connection
+[ ] B. Telegram bot and private test chat
+[ ] C. Gemini API key
+[ ] D. Groq API key
+[ ] E. Google Drive OAuth
+[ ] F. GitHub encrypted secrets
+[ ] G. Database migrations
+[ ] H. First dry-run
+[ ] I. First controlled real alert
+[ ] J. Backup upload and restore drill
+[ ] K. Independent heartbeat
+[ ] L. Cloud deployment
+[ ] M. PC-off acceptance test
+```
+
+---
+
+## 0. Pre-flight (local, no cloud)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip setuptools wheel
+pip install -r requirements.lock
+pip install -e .
+python -m pytest tests -q          # expect: 267 passed, 20 skipped
+python -m compileall -q src        # expect: exit 0
+git status --short                 # expect: clean, no .env
+```
+
+Gate G0: tests pass, no secret-shaped file is tracked, `git log` has no credential.
+
+---
+
+## A. Supabase
+
+Create the project (Free), then **Connect → Shared pooler → Session mode**:
+
+```powershell
+$env:DATABASE_URL = "postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require"
+python -m ai_radar doctor     # [PASS] database
+```
+
+- [ ] Port is **5432**, not 6543. The app refuses 6543 by design.
+- [ ] `sslmode=require` is present.
+- [ ] `doctor` shows `[PASS] database`.
+
+Gate G1: connection works from the PC.
+
+---
+
+## B. Telegram
+
+```powershell
+# after /newbot and messaging the bot
+$env:TELEGRAM_BOT_TOKEN = "<token>"
+$env:TELEGRAM_CHAT_ID = "<chat-id>"
+python -m ai_radar notify --test
+```
+
+- [ ] The message arrives in a **private** chat.
+- [ ] JSON contains the bot username and a message id.
+
+Gate G2: one real test message, no other sends.
+
+---
+
+## C–D. Gemini and Groq
+
+```powershell
+$env:GEMINI_API_KEY = "<key>"
+$env:GROQ_API_KEY = "<key>"
+python -m ai_radar doctor
+```
+
+- [ ] `[PASS] Gemini <model>`.
+- [ ] `[PASS] Groq <model>`.
+- [ ] No billing account exists on either console.
+
+Gate G3: both providers resolve a model id at runtime.
+
+---
+
+## E. Google Drive
+
+1. Cloud project → enable Drive API.
+2. OAuth consent screen: External, scope `.../auth/drive.file`, add yourself.
+3. **Publish to In production** (Testing-mode refresh tokens expire in 7 days).
+4. OAuth client: **Desktop app**.
+5. Run the helper:
+
+```powershell
+$env:GOOGLE_OAUTH_CLIENT_ID = "<id>"
+$env:GOOGLE_OAUTH_CLIENT_SECRET = "<secret>"
+python scripts/google_oauth_authorize.py
+```
+
+- [ ] Refresh token printed once and stored only in the password manager / secret.
+- [ ] `GOOGLE_DRIVE_FOLDER_ID` left **empty**.
+- [ ] `python -m ai_radar backup` creates `AI Radar Backups` and a `VALIDATED`
+      manifest.
+- [ ] `python -m ai_radar restore --verify-only` returns `"verified": true`.
+
+Gate G4: upload **and** verification download succeeded; a real restore is step J.
+
+---
+
+## F. GitHub secrets
+
+```powershell
+gh secret set DATABASE_URL
+gh secret set TELEGRAM_BOT_TOKEN
+gh secret set TELEGRAM_CHAT_ID
+gh secret set GEMINI_API_KEY
+gh secret set GROQ_API_KEY
+gh secret set HEALTHCHECKS_PING_URL
+gh secret set GOOGLE_OAUTH_CLIENT_ID
+gh secret set GOOGLE_OAUTH_CLIENT_SECRET
+gh secret set GOOGLE_OAUTH_REFRESH_TOKEN
+# optional:
+# gh secret set RESTORE_DATABASE_URL
+```
+
+- [ ] `gh secret list` shows every name (values are never displayed).
+- [ ] `GOOGLE_DRIVE_FOLDER_ID` is either absent or empty.
+- [ ] No secret has been pasted into a file, an issue or a chat.
+
+Gate G5: the names match `.github/workflows/*.yml` exactly.
+
+---
+
+## G. Migrations
+
+```powershell
+python -m ai_radar migrate      # first run: ["001_initial_schema","002_runtime_state"]
+python -m ai_radar migrate      # second run: []
+```
+
+- [ ] `schema_migrations` has exactly two rows.
+- [ ] 13 tables exist (9 required + `analysis_cache`, `provider_usage`,
+      `system_state`, `schema_migrations`).
+
+Gate G6: fresh schema applied and idempotent.
+
+---
+
+## H. First dry run
+
+GitHub → Actions → `research` → **Run workflow** → `dry_run = true`.
+
+- [ ] Run `completed`.
+- [ ] `discoveries` has rows.
+- [ ] `deliveries` has **no** new `SENT` row.
+- [ ] Telegram is silent.
+
+Gate G7: the pipeline works end to end without notifying anyone.
+
+---
+
+## I. First controlled alert
+
+Dispatch `research` with `dry_run = false` (or wait for a scheduled run).
+
+- [ ] At most 5 messages.
+- [ ] Each message has title, priority, confidence, what is new, why it matters,
+      practical use case, pricing/licence, evidence link, publication date.
+- [ ] `deliveries.status = SENT` and `telegram_message_id` is set.
+
+Gate G8: real delivery evidence.
+
+---
+
+## J. Backup and restore drill
+
+```powershell
+python -m ai_radar backup
+python -m ai_radar restore --verify-only
+# after creating a SECOND empty database:
+$env:RESTORE_DATABASE_URL = "postgresql://postgres.<ref>:<password>@...:5432/postgres?sslmode=require"
+python -m ai_radar restore
+```
+
+- [ ] Manifest `VALIDATED`.
+- [ ] Drive file carries `appProperties.sha256`.
+- [ ] Restore refuses `DATABASE_URL` as a target.
+- [ ] Per-table counts match the manifest.
+
+Gate G9: a database can be rebuilt from the archive.
+
+---
+
+## K. Heartbeat
+
+Create a healthchecks.io check: **Period 1 hour, Grace 11 hours**.
+
+- [ ] `HEALTHCHECKS_PING_URL` secret set.
+- [ ] A ping appears within a minute of a completed run.
+- [ ] A failed run pings `/fail`.
+- [ ] `ai-radar heartbeat` is not stale during the day.
+
+Gate G10: the monitor is independent of GitHub Actions.
+
+---
+
+## L. Cloud deployment
+
+- [ ] Repository public (recommended for ₹0 Actions), or cadence reduced.
+- [ ] Secrets set (F), migrations done (G).
+- [ ] `tests` workflow green on `main`.
+- [ ] Scheduled runs observed for 3 consecutive slots.
+- [ ] Digest observed once at 22:35 IST.
+- [ ] `maintenance` observed once at 06:45 IST **without** a false stale alert.
+
+Gate G11: scheduled operation is green and quiet.
+
+---
+
+## M. PC-off acceptance
+
+- [ ] PC shut down (not sleep).
+- [ ] ≥ 3 research slots completed with the PC off.
+- [ ] Telegram alerts or digest arrived.
+- [ ] `workflow_runs` rows created.
+- [ ] healthchecks pinged.
+- [ ] A Sunday backup reached `VALIDATED`.
+- [ ] A missed slot was recovered.
+
+Gate G12: `PC_INDEPENDENCE_STATUS = VERIFIED`. Until then it stays
+`NOT_VERIFIED`.
+
+---
+
+## Stop conditions
+
+Stop and fix before continuing if any of these happen:
+
+| Signal | Meaning |
+|---|---|
+| `port 6543 is a transaction-mode pooler` | wrong DSN; use session mode 5432 |
+| `invalid_grant` from Google | re-consent; app must be In production |
+| Any secret visible in a log or a commit | rotate it now, then continue |
+| `UNKNOWN` deliveries accumulating | check the chat before retrying |
+| Actions minutes exhausted | make the repo public or halve the cadence |
+
+## Emergency stop
+
+1. GitHub → Actions → disable `research`, `digest`, `backup`, `maintenance`.
+2. Rotate any credential you suspect.
+3. Keep the database: it is the memory. Do not delete projects.

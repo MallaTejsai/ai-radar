@@ -14,7 +14,7 @@ Read this before trusting anything else in the repo.
 | Area | State |
 |---|---|
 | Source code, migrations, workflows, tests | **Implemented** |
-| Unit + failure + end-to-end suites | **Tested locally** — 242 passed, 20 skipped |
+| Unit + failure + end-to-end suites | **Tested locally** — 267 passed, 20 skipped |
 | Collectors against real endpoints | **Tested against real services** (24/24 responded, 436 entries on 2026-11-23) |
 | PostgreSQL integration tests | **Not executed here** — no database available; skipped |
 | Gemini / Groq / Telegram / Drive live contracts | **Not executed here** — no credentials; skipped |
@@ -93,6 +93,9 @@ docs/                architecture, setup, deployment, security, recovery, cost
 
 ## Documentation
 
+- [Pre-deployment audit checklist](docs/pre_deployment_audit.md)
+- [Cloud integration checklist](docs/cloud_integration_checklist.md)
+- [Final pre-deployment audit](docs/FINAL_PRE_DEPLOYMENT_AUDIT.md)
 - [Repository audit and engineering plan](docs/project-audit.md)
 - [Architecture](docs/architecture.md)
 - [Source registry](docs/sources.md)

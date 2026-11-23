@@ -26,9 +26,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Awaitable, Callable, Iterable
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
+
+from .redact import scrub
 
 DEFAULT_MAX_BYTES = 2 * 1024 * 1024
 DEFAULT_TIMEOUT = 20.0
@@ -74,6 +76,29 @@ _BLOCKED_V6 = tuple(
 
 class UrlRejected(ValueError):
     """The URL is not safe to fetch (scheme, credentials, port or address)."""
+
+
+
+def _safe_url(url: str) -> str:
+    """Return a URL suitable for an error message.
+
+    Request URLs can carry credentials: Telegram puts the bot token in the path
+    (``/bot<id>:<token>/sendMessage``) and signed APIs put them in the query. Error
+    strings are logged, printed to CI output and sometimes persisted, so masking
+    happens where the message is built rather than at each sink. Userinfo is
+    dropped entirely; the host, path and query remain for diagnosis.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return scrub(url)
+    if not parts.scheme or not parts.netloc:
+        return scrub(url)
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    rebuilt = urlunsplit((parts.scheme, host, parts.path, parts.query, ""))
+    return scrub(rebuilt)
 
 
 class FetchError(RuntimeError):
@@ -339,7 +364,7 @@ class SafeHttpClient:
                         location = response_headers.get("location")
                         if not location:
                             raise FetchError(
-                                f"redirect without Location from {current}",
+                                f"redirect without Location from {_safe_url(current)}",
                                 status=status,
                                 kind="redirect",
                             )
@@ -358,7 +383,7 @@ class SafeHttpClient:
 
                     if status == 429:
                         raise FetchError(
-                            f"rate limited by {current}",
+                            f"rate limited by {_safe_url(current)}",
                             status=status,
                             retryable=True,
                             retry_after=parse_retry_after(response_headers.get("retry-after")),
@@ -366,7 +391,7 @@ class SafeHttpClient:
                         )
                     if status in (408,) or 500 <= status < 600:
                         raise FetchError(
-                            f"upstream error {status} from {current}",
+                            f"upstream error {status} from {_safe_url(current)}",
                             status=status,
                             retryable=True,
                             retry_after=parse_retry_after(response_headers.get("retry-after")),
@@ -374,7 +399,7 @@ class SafeHttpClient:
                         )
                     if status >= 400:
                         raise FetchError(
-                            f"HTTP {status} from {current}", status=status, kind="http"
+                            f"HTTP {status} from {_safe_url(current)}", status=status, kind="http"
                         )
 
                     declared = response_headers.get("content-length")
@@ -409,14 +434,14 @@ class SafeHttpClient:
                     )
             except httpx.TimeoutException as exc:
                 raise FetchError(
-                    f"timeout after {self.timeout}s for {current}", retryable=True, kind="timeout"
+                    f"timeout after {self.timeout}s for {_safe_url(current)}", retryable=True, kind="timeout"
                 ) from exc
             except httpx.HTTPError as exc:
                 raise FetchError(
-                    f"transport error for {current}: {type(exc).__name__}", retryable=True, kind="transport"
+                    f"transport error for {_safe_url(current)}: {type(exc).__name__}", retryable=True, kind="transport"
                 ) from exc
 
-        raise FetchError(f"too many redirects for {url}", kind="redirect")
+        raise FetchError(f"too many redirects for {_safe_url(url)}", kind="redirect")
 
     async def post_json(
         self,
@@ -470,11 +495,11 @@ class SafeHttpClient:
                 )
         except httpx.TimeoutException as exc:
             raise FetchError(
-                f"timeout after {self.timeout}s for {url}", retryable=True, kind="timeout"
+                f"timeout after {self.timeout}s for {_safe_url(url)}", retryable=True, kind="timeout"
             ) from exc
         except httpx.HTTPError as exc:
             raise FetchError(
-                f"transport error for {url}: {type(exc).__name__}", retryable=True, kind="transport"
+                f"transport error for {_safe_url(url)}: {type(exc).__name__}", retryable=True, kind="transport"
             ) from exc
 
     async def send_raw(
@@ -525,11 +550,11 @@ class SafeHttpClient:
                 )
         except httpx.TimeoutException as exc:
             raise FetchError(
-                f"timeout after {timeout or self.timeout}s for {url}", retryable=True, kind="timeout"
+                f"timeout after {timeout or self.timeout}s for {_safe_url(url)}", retryable=True, kind="timeout"
             ) from exc
         except httpx.HTTPError as exc:
             raise FetchError(
-                f"transport error for {url}: {type(exc).__name__}", retryable=True, kind="transport"
+                f"transport error for {_safe_url(url)}: {type(exc).__name__}", retryable=True, kind="transport"
             ) from exc
 
     async def probe(self, url: str) -> ProbeResult:
@@ -575,4 +600,4 @@ async def fetch_json(client: SafeHttpClient, url: str, **kwargs: Any) -> Any:
     try:
         return json.loads(result.text)
     except json.JSONDecodeError as exc:
-        raise FetchError(f"invalid JSON from {url}: {exc.msg}", kind="invalid_json") from exc
+        raise FetchError(f"invalid JSON from {_safe_url(url)}: {exc.msg}", kind="invalid_json") from exc

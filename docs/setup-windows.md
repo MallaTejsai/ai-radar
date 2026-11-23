@@ -88,7 +88,7 @@ never paste its contents into a chat, an issue or a commit.
 
 | Variable | Where to get it |
 |---|---|
-| `DATABASE_URL` | Supabase → Project Settings → Database → Connection string. Use the **pooler** host on port `6543` if your network is IPv4-only; keep `sslmode=require`. |
+| `DATABASE_URL` | Supabase → Connect → **Shared pooler, session mode** (port `5432`, user `postgres.<ref>`). Keep `sslmode=require`. Port `6543` is the transaction pooler and is refused: no prepared statements, no session advisory lock. |
 | `TELEGRAM_BOT_TOKEN` | Telegram → `@BotFather` → `/newbot` |
 | `TELEGRAM_CHAT_ID` | Message your bot, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and read `result[0].message.chat.id` |
 | `GEMINI_API_KEY` | <https://aistudio.google.com/apikey> |
@@ -102,7 +102,7 @@ never paste its contents into a chat, an issue or a commit.
 
 ```powershell
 python -m compileall -q src                 # syntax across every module
-python -m pytest tests -q                   # offline suite: 242 passed, 20 skipped
+python -m pytest tests -q                   # offline suite: 267 passed, 20 skipped
 ai-radar sources --validate                 # 24 sources, 7 categories, no problems
 ai-radar doctor                             # PASS/FAIL/WARN per integration
 ai-radar collect --source openai_news       # one real collector, nothing persisted
@@ -133,7 +133,7 @@ pipeline itself decide.
 ## 6. Tests that need more than a PC
 
 ```powershell
-$env:TEST_DATABASE_URL = "postgresql://...:6543/postgres"
+$env:TEST_DATABASE_URL = "postgresql://...:5432/postgres"
 python -m pytest tests/integration/test_postgres.py -m postgres -q
 
 $env:GEMINI_API_KEY = "..."; $env:GROQ_API_KEY = "..."
@@ -148,8 +148,9 @@ reason appears in `pytest -rs`.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `No module named ai_radar.__main__` | running `python -m ai_radar` from a package without the module | this repository has `src/ai_radar/__main__.py`; make sure you are on the current commit and either installed the package or set `PYTHONPATH=src` |
-| `psycopg.OperationalError: ... timeout` | wrong host/port, or IPv6-only Supabase host on an IPv4 network | use the pooler host on `6543`, keep `?sslmode=require` |
+| `psycopg.OperationalError: ... timeout` | wrong host/port, or IPv6-only Supabase host on an IPv4 network | use the shared pooler in session mode on `5432`, keep `?sslmode=require` |
 | `could not connect to PostgreSQL: password authentication failed` | password in the DSN was URL-encoded twice, or reset in the dashboard | copy the DSN again from Supabase |
+| `port 6543 is a transaction-mode pooler` | the DSN points at the transaction pooler | copy the session-mode string (port 5432) from Supabase → Connect |
 | `Telegram rejected the credentials (404)` | chat id wrong, or the bot was never started | message the bot once, re-read `getUpdates` |
 | `Telegram rejected the payload: can't parse entities` | unescaped `<` or `&` in a title | formatting is escaped in `notifications/format.py`; report it with the offending title |
 | Tests pass but `ai-radar` is an old version | editable install pointing at a moved folder | `pip install -e .` again |

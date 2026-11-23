@@ -232,6 +232,35 @@ async def test_permanent_telegram_rejection_is_not_retried():
     assert next(iter(repo.deliveries.values()))["status"] == "UNKNOWN"
 
 
+@pytest.mark.parametrize(
+    ("kind", "expected_status"),
+    [("unknown", "UNKNOWN"), ("bad_request", "UNKNOWN"), ("unavailable", "RETRY_WAIT")],
+)
+async def test_telegram_token_is_scrubbed_before_a_delivery_error_is_persisted(
+    kind, expected_status
+):
+    # TelegramError text embeds the request URL, and that URL carries the bot
+    # token. The log processor redacts it, but this string is also written to
+    # `deliveries.last_error` and then exported in backups.
+    repo = FakeRepository()
+    dispatcher = DeliveryDispatcher(repo, FakeTelegram(), worker_id="w", max_per_run=5)
+    await repo.queue_delivery("discovery-1", "message", "hash" * 4)
+    token = "123456789:AAFakeTokenForRedactionTestOnly_1234567890"
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    dispatcher._telegram = FakeTelegram(  # noqa: SLF001
+        error=TelegramError(f"send failed: HTTP 400 from {url}", kind=kind)
+    )
+
+    await dispatcher.dispatch()
+
+    delivery = next(iter(repo.deliveries.values()))
+    assert delivery["status"] == expected_status
+    stored = json.dumps(delivery, default=str)
+    assert token not in stored
+    assert "AAFakeToken" not in stored
+    assert "***REDACTED***" in stored
+
+
 # ------------------------------------------------------------------- backups
 async def test_upload_failure_is_raised_and_not_marked_validated():
     repo = FakeRepository()

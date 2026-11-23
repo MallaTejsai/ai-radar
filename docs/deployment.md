@@ -39,8 +39,14 @@ account JSON, and the workflows read secrets from the environment.
 
 1. Create a project at <https://supabase.com> (Free plan: 500 MB database).
 2. Project Settings → Database → **Connection string** → URI.
-3. Prefer the **pooler** host on port `6543`; keep `?sslmode=require`. GitHub
-   runners are IPv4-only and the direct host is IPv6-only on newer projects.
+3. Use the **shared pooler in session mode**: port `5432`, username
+   `postgres.<project-ref>`, and keep `?sslmode=require`. GitHub runners are
+   IPv4-only and the direct host is IPv6-only on newer projects.
+   **Do not use port 6543.** That is the transaction pooler: Supabase does not
+   support prepared statements there, and a session-scoped advisory lock can be
+   acquired on one backend and never released on another. The pipeline refuses a
+   6543 DSN at startup for that reason. Session mode on the shared pooler is
+   IPv4-reachable and supports both.
 4. Keep the password in a password manager, not in a file in the repository.
 
 Apply the schema in one of two ways:
@@ -75,9 +81,11 @@ from a preference list, so a retired model id does not break the run. Set
 
 ## 5. Google Drive (backup destination)
 
-Follow [backup-restore.md](backup-restore.md) §2. You need four values:
+Follow [backup-restore.md](backup-restore.md) §2. You need three values:
 `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`,
-`GOOGLE_OAUTH_REFRESH_TOKEN`, `GOOGLE_DRIVE_FOLDER_ID`.
+`GOOGLE_OAUTH_REFRESH_TOKEN`. Leave `GOOGLE_DRIVE_FOLDER_ID` empty: the
+`drive.file` scope cannot write into a folder the app did not create, so the app
+creates and reuses its own **AI Radar Backups** folder.
 
 A service account does not work: it has no storage quota of its own, so it cannot
 own files in a personal Drive.
@@ -110,7 +118,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `GOOGLE_OAUTH_CLIENT_ID` | backup, restore | for backup |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | backup, restore | for backup |
 | `GOOGLE_OAUTH_REFRESH_TOKEN` | backup, restore | for backup |
-| `GOOGLE_DRIVE_FOLDER_ID` | backup, restore | for backup |
+| `GOOGLE_DRIVE_FOLDER_ID` | backup, restore | optional — leave empty |
 | `RESTORE_DATABASE_URL` | backup rehearsal | optional |
 
 `GITHUB_TOKEN` is provided by GitHub automatically; `research.yml` passes it to the

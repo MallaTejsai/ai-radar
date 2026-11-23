@@ -30,6 +30,12 @@ service. The attack surface is outbound HTTP plus CI configuration.
   GitHub PATs, `AIza...` (Gemini), `gsk_...` (Groq).
 - Logs are structlog events with explicit fields. No request or response bodies are
   logged, and exception strings pass through the redactor.
+- Request URLs in error messages are sanitised where the message is built
+  (`utils/net.py::_safe_url`): userinfo is dropped and secret-shaped path/query
+  segments are masked. This covers logs, CI output and anything persisted.
+- Error text written to the database is scrubbed at the persistence boundary too:
+  `deliveries.last_error` cannot contain the Telegram bot token, which appears in
+  the request URL of a failed send.
 - Workflows never echo environment variables; `gh secret set` and the UI both avoid
   the clipboard.
 
@@ -124,7 +130,8 @@ the deterministic analyser runs. A misconfigured provider cannot create a bill.
 
 | Item | Why it is not the default | How to adopt |
 |---|---|---|
-| Least-privilege database role | the same `DATABASE_URL` is used by the migration job, which needs DDL | create a role with `SELECT/INSERT/UPDATE/DELETE` on the eleven tables, run migrations once with the owner DSN, then point `DATABASE_URL` at the restricted role and disable the `migrations` job |
+| Least-privilege database role | the same `DATABASE_URL` is used by the migration job, which needs DDL | create a role with `SELECT/INSERT/UPDATE/DELETE` on the memory tables, run migrations once with the owner DSN, then point `DATABASE_URL` at the restricted role and disable the `migrations` job |
+| Session pooler only | the app refuses a 6543 transaction-pooler DSN by design | use the shared pooler in session mode (5432) or a direct connection |
 | Action pinning by commit SHA | major-version tags are readable and get security patches | pin each `uses:` to a full SHA and let Dependabot bump it |
 | Hash-pinned requirements | `requirements.lock` pins versions but not hashes | `pip-compile --generate-hashes` and install with `--require-hashes` |
 | Repository ruleset | a solo project rarely needs it | require the `tests` check on `main`, block force-push |
@@ -137,6 +144,7 @@ the deterministic analyser runs. A misconfigured provider cannot create a bill.
 | Prompt injection changes a summary's tone | misleading text, never a false pricing/priority verdict | deterministic recomputation, evidence links in every alert | mitigated |
 | A legitimate looking but false announcement | wrong discovery stored | Tier A requirement, availability probe, confidence gate | mitigated |
 | Telegram message sent twice | duplicate alert | `UNKNOWN` state, no auto-retry, reconciliation in `maintenance` | accepted, impossible to fully remove |
+| Telegram token persisted in an error row | credential leak into the DB and backups | scrubbed before persistence (fixed in the 2026-11-24 audit) | fixed |
 | Free-tier provider disappears or changes limits | analysis degrades to deterministic | provider chain, quota tracking, health checks | mitigated |
 | GitHub disables scheduled workflows after 60 days of repository inactivity (public repos) | silent stop | external heartbeat pages; monthly keepalive commit | detected, manual action |
 | Supabase pauses an idle project | runs fail until resumed | hourly activity, heartbeat alert | detected |

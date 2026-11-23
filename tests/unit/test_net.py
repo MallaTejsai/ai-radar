@@ -143,6 +143,43 @@ async def test_5xx_is_retried_then_succeeds():
     assert calls["n"] == 2
 
 
+async def test_error_messages_never_carry_a_telegram_bot_token():
+    token = "123456789:AAFakeTokenForRedactionTestOnly_1234567890"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    client = mock_client(handler)
+    try:
+        with pytest.raises(FetchError) as excinfo:
+            await client.get(f"https://api.telegram.org/bot{token}/sendMessage")
+    finally:
+        await client.aclose()
+
+    message = str(excinfo.value)
+    assert token not in message
+    assert "AAFakeToken" not in message
+    assert "***REDACTED***" in message
+
+
+async def test_error_messages_mask_query_credentials():
+    key = "AIzaSyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403)
+
+    client = mock_client(handler)
+    try:
+        with pytest.raises(FetchError) as excinfo:
+            await client.get(f"https://example.com/feed?key={key}")
+    finally:
+        await client.aclose()
+
+    message = str(excinfo.value)
+    assert key not in message
+    assert "***REDACTED***" in message
+
+
 async def test_404_is_not_retried():
     calls = {"n": 0}
 

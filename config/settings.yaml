@@ -36,6 +36,8 @@ limits:
   max_alerts_per_run: 5
   recovery_window_hours: 24
   max_analyses_per_run: 40
+  # Fallback only. Staleness is normally judged against the most recent scheduled
+  # slot plus a 60-minute grace, so the deliberate 22:00-08:00 gap never pages.
   stale_after_minutes: 150
   # Backlog protection: a discovery older than this is stored but never alerted,
   # so recovering a gap cannot flood Telegram with old news.
