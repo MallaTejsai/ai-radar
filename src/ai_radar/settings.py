@@ -326,11 +326,22 @@ def _read_calibration(config_dir: Path, file_name: str) -> Calibration:
     return Calibration.model_validate(payload)
 
 
+def _load_settings() -> Settings:
+    """Build Settings from the environment, optionally ignoring a local .env.
+
+    Tests set AI_RADAR_IGNORE_DOTENV=1 so a developer's real .env cannot leak into
+    a test that asserts "no database is configured". Production never sets it.
+    """
+    if os.environ.get("AI_RADAR_IGNORE_DOTENV") == "1":
+        return Settings(_env_file=None)
+    return Settings()
+
+
 @lru_cache(maxsize=1)
 def load_config(config_dir: str | None = None) -> AppConfig:
     """Load and validate the whole configuration surface exactly once."""
     paths = resolve_paths(config_dir)
-    settings = Settings()
+    settings = _load_settings()
     settings.register_secrets()
 
     sources = SourceRegistry.model_validate(_read_yaml(paths.config_dir / "sources.yaml"))

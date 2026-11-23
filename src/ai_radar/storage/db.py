@@ -60,9 +60,37 @@ def _reject_transaction_pooler(dsn: str) -> None:
 
 
 def validate_dsn(dsn: str | None) -> str:
-    """Validate a database DSN before any connection is attempted."""
+    """Validate a database DSN before any connection is attempted.
+
+    A malformed URI must fail here, not inside libpq: libpq echoes the unparsable
+    netloc in its error, which can include a fragment of the password. The messages
+    below never include the DSN.
+    """
     if not dsn:
         raise DatabaseError("DATABASE_URL is not configured")
+    try:
+        parts = urlsplit(dsn)
+        _ = parts.port  # raises ValueError on a malformed port
+    except ValueError as exc:
+        raise DatabaseError(
+            "DATABASE_URL is malformed. If the password contains [ ] @ : / ? # & or a "
+            "space, percent-encode it (e.g. [ -> %5B, ] -> %5D, @ -> %40) or reset the "
+            "database password to letters and digits only."
+        ) from exc
+    if parts.scheme not in ("postgres", "postgresql"):
+        raise DatabaseError("DATABASE_URL must start with postgresql://")
+    host = parts.hostname or ""
+    if not host or any(character in host for character in "@[] "):
+        raise DatabaseError(
+            "DATABASE_URL is malformed: the host contains characters that belong to "
+            "the password. Percent-encode reserved characters, or reset the password "
+            "to letters and digits only."
+        )
+    if parts.password is None:
+        raise DatabaseError(
+            "DATABASE_URL has no password. Copy the full session-pooler URI from "
+            "Supabase -> Connect and replace the password placeholder."
+        )
     _reject_transaction_pooler(dsn)
     return dsn
 

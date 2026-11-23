@@ -71,3 +71,26 @@ def test_validate_dsn_returns_the_dsn_and_refuses_transaction_pooler():
         validate_dsn(TRANSACTION_POOLER)
     with pytest.raises(DatabaseError, match="not configured"):
         validate_dsn("")
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        # unencoded brackets make urlsplit treat the host as an IPv6 literal
+        "postgresql://postgres.ref:pa[ss]@aws-0-x.pooler.supabase.com:5432/postgres",
+        "postgresql://postgres.ref:pa]ss@aws-0-x.pooler.supabase.com:5432/postgres",
+        "postgresql://postgres.ref:pa%5Bss%5D@host:not-a-port/postgres",
+    ],
+)
+def test_malformed_passwords_are_rejected_without_echoing_them(dsn):
+    with pytest.raises(DatabaseError) as excinfo:
+        validate_dsn(dsn)
+    message = str(excinfo.value)
+    assert "malformed" in message.lower()
+    assert "pa[ss]" not in message
+    assert "pa]ss" not in message
+
+
+def test_a_dsn_without_a_password_is_rejected():
+    with pytest.raises(DatabaseError, match="no password"):
+        validate_dsn("postgresql://postgres.ref@aws-0-x.pooler.supabase.com:5432/postgres")

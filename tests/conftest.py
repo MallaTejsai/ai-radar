@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 import sys
 from pathlib import Path
 
 import pytest
+
+# A developer's .env must never change what a test asserts.
+os.environ.setdefault("AI_RADAR_IGNORE_DOTENV", "1")
+
+# psycopg's async driver cannot use the Proactor loop that is the Windows default.
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 sys.path.insert(0, str(Path(__file__).parent))
 

@@ -65,3 +65,16 @@ def test_unknown_command_is_rejected():
     with pytest.raises(SystemExit) as excinfo:
         cli.main(["does-not-exist"])
     assert excinfo.value.code != 0
+
+
+def test_doctor_reports_a_malformed_dsn_without_raising(clean_env, monkeypatch, capsys):
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://postgres.ref:pa[ss]@aws-0-x.pooler.supabase.com:5432/postgres",
+    )
+    code = cli.main(["doctor"])
+    output = capsys.readouterr().out
+    assert code == 2
+    assert "malformed" in output.lower()
+    # the unparsable password must not be echoed back
+    assert "pa[ss]" not in output

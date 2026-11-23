@@ -136,9 +136,16 @@ class TelegramClient:
         raise TelegramError(f"unexpected Telegram status {response.status}", kind="unavailable")
 
     async def get_me(self) -> dict[str, Any]:
-        response = await self._client.get(self._url("getMe"))
         import json
 
+        try:
+            response = await self._client.get(self._url("getMe"))
+        except FetchError as exc:
+            # A 404 usually means a mistyped or revoked token; 401 the same. Without
+            # this translation a bad token escapes as a traceback instead of a
+            # readable doctor line.
+            kind = "unauthorized" if exc.status in (401, 404) else "unavailable"
+            raise TelegramError(f"getMe failed: {exc}", kind=kind) from exc
         try:
             data = json.loads(response.text)
         except json.JSONDecodeError as exc:

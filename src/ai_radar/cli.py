@@ -41,6 +41,7 @@ from .settings import AppConfig, load_config
 from .storage import Database, Repository, apply_migrations
 from .utils.logging import configure_logging, get_logger
 from .utils.net import SafeHttpClient
+from .utils.redact import scrub
 from .utils.timeutil import utcnow
 from .verification import EvidenceVerifier
 
@@ -387,8 +388,9 @@ async def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
         if not settings.database_url:
             record("database", False, "DATABASE_URL not set")
         else:
-            db = Database(settings.database_url)
+            db = None
             try:
+                db = Database(settings.database_url)
                 await db.connect()
                 ok = await db.ping()
                 record("database", ok, "connected and responding" if ok else "ping failed")
@@ -405,9 +407,10 @@ async def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
                         f"pending: {', '.join(pending)}" if pending else f"{len(applied)} applied",
                     )
             except Exception as exc:  # noqa: BLE001
-                record("database", False, f"{type(exc).__name__}: {exc}")
+                record("database", False, f"{type(exc).__name__}: {scrub(str(exc))}")
             finally:
-                await db.close()
+                if db is not None:
+                    await db.close()
 
         # Intelligence providers
         for label, key, factory in (
@@ -538,6 +541,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _run_async(coro):
+    """Run a coroutine on a loop compatible with psycopg on Windows.
+
+    Windows defaults to ProactorEventLoop, which psycopg's async driver refuses.
+    CI runs on Linux, but local commands (`doctor`, `migrate`, `research`) must
+    work on the development PC too.
+    """
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    return asyncio.run(coro)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -550,7 +565,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_CONFIG
 
     try:
-        return asyncio.run(args.func(config, args))
+        return _run_async(args.func(config, args))
     except PreconditionError as exc:
         print(f"missing configuration: {exc}", file=sys.stderr)
         return EXIT_CONFIG
