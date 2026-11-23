@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from ai_radar.storage.db import Database, DatabaseError
+from ai_radar.storage.db import Database, DatabaseError, is_disposable_database, validate_dsn
 
 SESSION_POOLER = (
     "postgresql://postgres.abcdefghijklm:secret@"
@@ -47,3 +47,27 @@ def test_operator_can_override_with_an_explicit_flag(monkeypatch):
 def test_empty_dsn_is_still_a_configuration_error():
     with pytest.raises(DatabaseError, match="DATABASE_URL is not configured"):
         Database("")
+
+
+@pytest.mark.parametrize(
+    "dsn,expected",
+    [
+        ("postgresql://u:p@h:5432/ai_radar_test", True),
+        ("postgresql://u:p@h:5432/ai_radar_ci", True),
+        ("postgresql://u:p@h:5432/scratch_db", True),
+        ("postgresql://u:p@h:5432/postgres", False),
+        ("postgresql://u:p@h:5432/ai_radar", False),
+        ("postgresql://u:p@h:5432/production", False),
+        ("not-a-dsn", False),
+    ],
+)
+def test_only_disposable_databases_are_flagged_for_destructive_tests(dsn, expected):
+    assert is_disposable_database(dsn) is expected
+
+
+def test_validate_dsn_returns_the_dsn_and_refuses_transaction_pooler():
+    assert validate_dsn(SESSION_POOLER) == SESSION_POOLER
+    with pytest.raises(DatabaseError):
+        validate_dsn(TRANSACTION_POOLER)
+    with pytest.raises(DatabaseError, match="not configured"):
+        validate_dsn("")

@@ -100,6 +100,10 @@ Successfully installed ai-radar-1.0.0
 The uninstalled run is the important one: it proves CI does not depend on an
 accidental local install.
 
+After the G0 safety guard was added (the destructive Postgres suite now refuses a
+non-disposable database), the current suite is **275 passed, 20 skipped**.
+The 267 figures above are the run recorded during the audit itself.
+
 ### 3.2 Skipped tests (not counted as passes)
 
 | Reason | Count | Marker |

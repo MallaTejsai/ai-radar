@@ -3,6 +3,11 @@
 These require a real database and are skipped otherwise. Point TEST_DATABASE_URL at
 a dedicated database (never production): the tests truncate tables.
 
+Safety guard: the suite refuses to run unless the database name contains
+test/ci/scratch/sandbox, or AI_RADAR_ALLOW_DESTRUCTIVE_TESTS=1 is set explicitly.
+Pointing TEST_DATABASE_URL at the production project therefore skips instead of
+wiping it.
+
     $env:TEST_DATABASE_URL="postgresql://..."
     python -m pytest tests/integration/test_postgres.py -m postgres
 """
@@ -20,12 +25,24 @@ from ai_radar.models.core import Category, DiscoveryStatus, PricingStatus, Provi
 from ai_radar.models.discovery import DiscoveryRecord, Evidence, ScoreBreakdown, ScoreComponent, VerificationDetail
 from ai_radar.models.source import SourceRegistry, SourceSpec
 from ai_radar.storage import Database, Repository, RunLock, apply_migrations
+from ai_radar.storage.db import is_disposable_database
 from ai_radar.utils.timeutil import utcnow
 
 DSN = os.environ.get("TEST_DATABASE_URL", "")
+DESTRUCTIVE_TESTS_ALLOWED = bool(DSN) and (
+    is_disposable_database(DSN)
+    or os.environ.get("AI_RADAR_ALLOW_DESTRUCTIVE_TESTS") == "1"
+)
 pytestmark = [
     pytest.mark.postgres,
     pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL is not set"),
+    pytest.mark.skipif(
+        bool(DSN) and not DESTRUCTIVE_TESTS_ALLOWED,
+        reason=(
+            "refusing to truncate a database whose name is not test/ci/scratch/sandbox; "
+            "set AI_RADAR_ALLOW_DESTRUCTIVE_TESTS=1 only for a disposable database"
+        ),
+    ),
 ]
 
 TABLES = (

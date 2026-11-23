@@ -59,6 +59,30 @@ def _reject_transaction_pooler(dsn: str) -> None:
     )
 
 
+def validate_dsn(dsn: str | None) -> str:
+    """Validate a database DSN before any connection is attempted."""
+    if not dsn:
+        raise DatabaseError("DATABASE_URL is not configured")
+    _reject_transaction_pooler(dsn)
+    return dsn
+
+
+def is_disposable_database(dsn: str) -> bool:
+    """Whether the target name looks like a throwaway database.
+
+    The destructive integration suite truncates tables; this guard stops it from
+    running against a real project that someone pointed ``TEST_DATABASE_URL`` at
+    by mistake. Names containing test/ci/scratch/sandbox are accepted, and an
+    explicit override exists for unusual setups.
+    """
+    try:
+        parts = urlsplit(dsn)
+    except ValueError:
+        return False
+    name = (parts.path or "").lstrip("/").split("?")[0].lower()
+    return any(tag in name for tag in ("test", "ci", "scratch", "sandbox"))
+
+
 class Database:
     """Thin async wrapper around a bounded connection pool."""
 
@@ -70,9 +94,7 @@ class Database:
         max_size: int = 6,
         connect_timeout: float = 20.0,
     ) -> None:
-        if not dsn:
-            raise DatabaseError("DATABASE_URL is not configured")
-        _reject_transaction_pooler(dsn)
+        validate_dsn(dsn)
         self._dsn = dsn
         self._min_size = min_size
         self._max_size = max_size

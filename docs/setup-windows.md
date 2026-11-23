@@ -102,7 +102,7 @@ never paste its contents into a chat, an issue or a commit.
 
 ```powershell
 python -m compileall -q src                 # syntax across every module
-python -m pytest tests -q                   # offline suite: 267 passed, 20 skipped
+python -m pytest tests -q                   # offline suite: 275 passed, 20 skipped
 ai-radar sources --validate                 # 24 sources, 7 categories, no problems
 ai-radar doctor                             # PASS/FAIL/WARN per integration
 ai-radar collect --source openai_news       # one real collector, nothing persisted

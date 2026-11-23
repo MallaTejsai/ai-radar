@@ -34,7 +34,7 @@ python -m venv .venv
 python -m pip install --upgrade pip setuptools wheel
 pip install -r requirements.lock
 pip install -e .
-python -m pytest tests -q          # expect: 267 passed, 20 skipped
+python -m pytest tests -q          # expect: 275 passed, 20 skipped
 python -m compileall -q src        # expect: exit 0
 git status --short                 # expect: clean, no .env
 ```
@@ -55,6 +55,9 @@ python -m ai_radar doctor     # [PASS] database
 - [ ] Port is **5432**, not 6543. The app refuses 6543 by design.
 - [ ] `sslmode=require` is present.
 - [ ] `doctor` shows `[PASS] database`.
+- [ ] After migrations: `python scripts/verify_database.py` prints
+      `RESULT: PASS — schema and write paths verified; no rows were left behind.`
+      It inserts, updates and claims inside one transaction and rolls it back.
 
 Gate G1: connection works from the PC.
 
@@ -138,8 +141,6 @@ gh secret set GOOGLE_OAUTH_REFRESH_TOKEN
 
 Gate G5: the names match `.github/workflows/*.yml` exactly.
 
----
-
 ## G. Migrations
 
 ```powershell
@@ -151,7 +152,35 @@ python -m ai_radar migrate      # second run: []
 - [ ] 13 tables exist (9 required + `analysis_cache`, `provider_usage`,
       `system_state`, `schema_migrations`).
 
-Gate G6: fresh schema applied and idempotent.
+Then, non-destructively:
+
+```powershell
+python scripts/verify_database.py
+```
+
+- [ ] Every check `PASS`; `RESULT: PASS`; no probe rows left behind.
+
+Gate G6: fresh schema applied, idempotent, and the write paths verified without
+leaving data behind.
+
+### G0 execution record
+
+Fill this only after the commands above ran for real. Keep the target masked; never
+record the password or the full DSN.
+
+| Field | Value |
+|---|---|
+| Date (UTC) | |
+| Target (masked) | `postgres.***@aws-***.pooler.supabase.com:5432/postgres` |
+| `doctor` database check | |
+| Migrations applied | |
+| `verify_database.py` result | |
+| Integration tests (dedicated test DB) | |
+| Problems | |
+| Next user action | |
+
+---
+
 
 ---
 
@@ -197,6 +226,20 @@ python -m ai_radar restore
 - [ ] Per-table counts match the manifest.
 
 Gate G9: a database can be rebuilt from the archive.
+
+### Destructive integration tests (separate database only)
+
+`tests/integration/test_postgres.py` **truncates every table**. It now refuses to
+run unless the target database name contains `test`, `ci`, `scratch` or `sandbox`.
+For a second free Supabase project named `ai-radar-test`:
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require"
+python -m pytest tests/integration/test_postgres.py -m postgres -q
+```
+
+- [ ] All 16 tests pass against the **test** database.
+- [ ] Production `DATABASE_URL` was never used for this suite.
 
 ---
 

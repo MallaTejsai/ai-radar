@@ -20,8 +20,8 @@ Conventions:
 |---|---|
 | **Action** | Create a Supabase project on the Free plan, region close to the runners (e.g. `ap-south-1`). Dashboard → **Connect** → **Shared pooler, session mode**. Copy the URI; replace `[YOUR-PASSWORD]`; keep `sslmode=require`. Set `DATABASE_URL` locally in `.env` and later as a GitHub secret. |
 | **Expected** | Connection string uses host `aws-0-<region>.pooler.supabase.com`, **port 5432**, user `postgres.<project-ref>`. |
-| **Verify** | `python -m ai_radar doctor` shows `[PASS] database`; `python -m ai_radar migrate` prints `{"applied": ["001_initial_schema", "002_runtime_state"]}`; a second `migrate` prints `{"applied": []}`. |
-| **Common failure** | Using port **6543** (transaction pooler) — the app refuses it at startup because prepared statements and the session advisory lock are unsupported there. `password authentication failed` — password not URL-encoded. Timeout — using the IPv6-only direct host. |
+| **Verify** | `python -m ai_radar doctor` shows `[PASS] database`; `python -m ai_radar migrate` prints `{"applied": ["001_initial_schema", "002_runtime_state"]}`; a second `migrate` prints `{"applied": []}`; `python scripts/verify_database.py` prints `RESULT: PASS` and leaves no rows behind. |
+| **Common failure** | Using port **6543** (transaction pooler) — the app refuses it at startup because prepared statements and the session advisory lock are unsupported there. `password authentication failed` — password not URL-encoded. Timeout — using the IPv6-only direct host. `verify_database.py` reports a missing table — migrations did not run or ran against a different database. |
 | **Recovery** | Copy the session-mode string again from **Connect**. If the password contains `@ : / ? # &`, percent-encode it. If the project is paused, resume it in the dashboard and rerun. Migrations are idempotent; a partial apply is completed by rerunning. |
 
 Do **not** use the `postgres` superuser string from "Direct connection" in CI: it
