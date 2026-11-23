@@ -62,6 +62,7 @@ class FreeAIProvider:
         daily_token_budget: int = DEFAULT_DAILY_TOKEN_BUDGET,
         max_calls_per_run: int = DEFAULT_MAX_CALLS_PER_RUN,
         usage_lookup: UsageLookup | None = None,
+        verify_models: bool = True,
     ) -> None:
         self._client = client
         self._api_key = api_key.strip()
@@ -71,6 +72,7 @@ class FreeAIProvider:
         self._daily_budget = daily_token_budget
         self._max_calls = max_calls_per_run
         self._usage_lookup = usage_lookup
+        self._verify_models = verify_models
         self._calls = 0
         self._verified = False
 
@@ -90,7 +92,9 @@ class FreeAIProvider:
         """
         if not self.configured:
             raise ProviderError("FREEAI_API_KEY is not set", kind="not_configured")
-        if self._verified:
+        if self._verified or not self._verify_models:
+            # verify_models=False is used by the one-shot G0 verifier: it must make
+            # exactly one HTTP request (the chat call), not a discovery call first.
             return self._model
 
         try:
@@ -175,6 +179,7 @@ class FreeAIProvider:
             latency_ms=latency_ms,
             prompt_tokens=billed,
             completion_tokens=0,
+            http_status=response.status,
         )
 
     async def _check_budget(self) -> None:

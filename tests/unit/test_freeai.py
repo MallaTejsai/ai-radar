@@ -67,6 +67,7 @@ async def test_success_parses_openai_shape_and_records_billed_tokens():
     assert call.model_id == "qwen7b"
     assert call.payload.suggested_priority == 72
     assert call.prompt_tokens == 123  # billed total, see module docstring
+    assert call.http_status == 200
     assert call.completion_tokens == 0
 
 
@@ -234,3 +235,16 @@ async def test_quota_falls_through_to_the_next_provider():
     assert result.provider is Provider.GEMINI
     assert stub.calls == 1
     assert engine.stats.disabled.get("freeai") == "quota"
+
+
+async def test_verify_models_false_makes_exactly_one_chat_request():
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(200, json=chat_body())
+
+    instance = FreeAIProvider(mock_client(handler), KEY, verify_models=False)
+    await instance.analyze("prompt")
+
+    assert paths == ["/v1/chat/"]

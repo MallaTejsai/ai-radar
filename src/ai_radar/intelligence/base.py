@@ -41,6 +41,7 @@ class ProviderCall:
     latency_ms: int
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    http_status: int | None = None
 
 
 @runtime_checkable
