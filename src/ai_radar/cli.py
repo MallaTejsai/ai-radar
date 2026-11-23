@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 import yaml
+from psycopg.errors import UndefinedTable
 
 from .collectors import collect_all
 from .intelligence import FreeAIProvider, GeminiProvider, GroqProvider, IntelligenceEngine, ProviderError
@@ -359,6 +360,16 @@ def audit_schedule(config: AppConfig) -> list[str]:
     return problems
 
 
+def _render_doctor_checks(checks: list[dict[str, Any]]) -> int:
+    width = max(len(item["check"]) for item in checks)
+    for item in checks:
+        mark = "PASS" if item["ok"] else ("FAIL" if item["blocking"] else "WARN")
+        print(f"[{mark}] {item['check']:<{width}}  {item['detail']}")
+
+    blocking_failures = [item for item in checks if not item["ok"] and item["blocking"]]
+    return EXIT_OK if not blocking_failures else EXIT_CONFIG
+
+
 async def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
     checks: list[dict[str, Any]] = []
 
@@ -396,22 +407,34 @@ async def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
                 ok = await db.ping()
                 record("database", ok, "connected and responding" if ok else "ping failed")
                 if ok:
-                    async with db.transaction() as cursor:
-                        await cursor.execute("select version from schema_migrations")
-                        applied = {row["version"] for row in await cursor.fetchall()}
-                    from .storage.migrations import discover_migrations
+                    try:
+                        async with db.transaction() as cursor:
+                            await cursor.execute("select version from schema_migrations")
+                            applied = {row["version"] for row in await cursor.fetchall()}
+                        from .storage.migrations import discover_migrations
 
-                    pending = [path.stem for path in discover_migrations() if path.stem not in applied]
-                    record(
-                        "migrations",
-                        not pending,
-                        f"pending: {', '.join(pending)}" if pending else f"{len(applied)} applied",
-                    )
+                        pending = [
+                            path.stem for path in discover_migrations() if path.stem not in applied
+                        ]
+                        record(
+                            "migrations",
+                            not pending,
+                            f"pending: {', '.join(pending)}" if pending else f"{len(applied)} applied",
+                        )
+                    except UndefinedTable:
+                        # A fresh project is reachable but has no schema yet. That is
+                        # not a connection failure; say so instead of masking the PASS.
+                        record("migrations", False, "schema not applied yet (run ai-radar migrate)")
             except Exception as exc:  # noqa: BLE001
                 record("database", False, f"{type(exc).__name__}: {scrub(str(exc))}")
             finally:
                 if db is not None:
                     await db.close()
+
+        if getattr(args, "database_only", False):
+            # Deliberately return before any provider, Telegram, Drive or heartbeat
+            # probe. build_context has only constructed clients; nothing was sent.
+            return _render_doctor_checks(checks)
 
         # Intelligence providers, in the same order the router uses.
         factories = (
@@ -482,13 +505,7 @@ async def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
             blocking=False,
         )
 
-    width = max(len(item["check"]) for item in checks)
-    for item in checks:
-        mark = "PASS" if item["ok"] else ("FAIL" if item["blocking"] else "WARN")
-        print(f"[{mark}] {item['check']:<{width}}  {item['detail']}")
-
-    blocking_failures = [item for item in checks if not item["ok"] and item["blocking"]]
-    return EXIT_OK if not blocking_failures else EXIT_CONFIG
+    return _render_doctor_checks(checks)
 
 
 async def cmd_sources(config: AppConfig, args: argparse.Namespace) -> int:
@@ -551,6 +568,11 @@ def build_parser() -> argparse.ArgumentParser:
     migrate.set_defaults(func=cmd_migrate)
 
     doctor = sub.add_parser("doctor", help="verify configuration and live integrations")
+    doctor.add_argument(
+        "--database-only",
+        action="store_true",
+        help="check configuration and PostgreSQL only; never contacts providers, Telegram, Drive or the heartbeat",
+    )
     doctor.set_defaults(func=cmd_doctor)
 
     sources = sub.add_parser("sources", help="inspect the source registry")

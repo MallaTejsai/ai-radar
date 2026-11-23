@@ -13,6 +13,7 @@ from ai_radar.settings import reset_cache
 
 SECRET_ENV = (
     "DATABASE_URL",
+    "FREEAI_API_KEY",
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_CHAT_ID",
     "GEMINI_API_KEY",
@@ -78,3 +79,16 @@ def test_doctor_reports_a_malformed_dsn_without_raising(clean_env, monkeypatch, 
     assert "malformed" in output.lower()
     # the unparsable password must not be echoed back
     assert "pa[ss]" not in output
+
+
+def test_doctor_database_only_skips_every_other_integration(clean_env, capsys):
+    code = cli.main(["doctor", "--database-only"])
+    output = capsys.readouterr().out
+
+    assert code == 2  # no DATABASE_URL in the test environment
+    assert "database" in output
+    assert "free.ai" not in output
+    assert "Gemini" not in output
+    assert "telegram" not in output
+    assert "google drive" not in output
+    assert "heartbeat" not in output
