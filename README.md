@@ -23,6 +23,9 @@ Read this before trusting anything else in the repo.
 
 The full evidence table is in [`docs/final-report.md`](docs/final-report.md).
 
+`PC_INDEPENDENCE_STATUS = NOT_VERIFIED` — set to `VERIFIED` only after the
+PC-off acceptance test in [docs/FINAL_PRE_DEPLOYMENT_AUDIT.md](docs/FINAL_PRE_DEPLOYMENT_AUDIT.md) §14 passes.
+
 ## Pipeline
 
 ```
