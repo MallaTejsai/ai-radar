@@ -60,36 +60,44 @@ def _reject_transaction_pooler(dsn: str) -> None:
     )
 
 
-def validate_dsn(dsn: str | None) -> str:
+PLACEHOLDER_HINT = (
+    "The usual cause is an unreplaced provider placeholder: Supabase's Connect panel "
+    "copies the URI with [YOUR-PASSWORD] in place of the password, and those brackets "
+    "make the URI unparseable. Replace it with the database password."
+)
+
+
+def validate_dsn(dsn: str | None, *, label: str = "DATABASE_URL") -> str:
     """Validate a database DSN before any connection is attempted.
 
     A malformed URI must fail here, not inside libpq: libpq echoes the unparsable
     netloc in its error, which can include a fragment of the password. The messages
-    below never include the DSN.
+    below never include the DSN, and ``label`` names the variable the operator
+    actually set, so a staging problem does not blame production.
     """
     if not dsn:
-        raise DatabaseError("DATABASE_URL is not configured")
+        raise DatabaseError(f"{label} is not configured")
     try:
         parts = urlsplit(dsn)
         _ = parts.port  # raises ValueError on a malformed port
+        host = parts.hostname or ""
     except ValueError as exc:
         raise DatabaseError(
-            "DATABASE_URL is malformed. If the password contains [ ] @ : / ? # & or a "
-            "space, percent-encode it (e.g. [ -> %5B, ] -> %5D, @ -> %40) or reset the "
-            "database password to letters and digits only."
+            f"{label} is malformed. {PLACEHOLDER_HINT} If the password itself contains "
+            "[ ] @ : / ? # & or a space, percent-encode it (e.g. [ -> %5B, ] -> %5D, "
+            "@ -> %40) or reset the database password to letters and digits only."
         ) from exc
     if parts.scheme not in ("postgres", "postgresql"):
-        raise DatabaseError("DATABASE_URL must start with postgresql://")
-    host = parts.hostname or ""
+        raise DatabaseError(f"{label} must start with postgresql://")
     if not host or any(character in host for character in "@[] "):
         raise DatabaseError(
-            "DATABASE_URL is malformed: the host contains characters that belong to "
+            f"{label} is malformed: the host contains characters that belong to "
             "the password. Percent-encode reserved characters, or reset the password "
             "to letters and digits only."
         )
     if parts.password is None:
         raise DatabaseError(
-            "DATABASE_URL has no password. Copy the full session-pooler URI from "
+            f"{label} has no password. Copy the full session-pooler URI from "
             "Supabase -> Connect and replace the password placeholder."
         )
     _reject_transaction_pooler(dsn)
@@ -124,12 +132,17 @@ def endpoint_signature(dsn: str) -> tuple[str, str, str]:
     ``postgres``, so two different Supabase projects differ in host and user (the
     project ref), never in the database name.
     """
-    parts = urlsplit(dsn)
-    return (
-        (parts.hostname or "").lower(),
-        str(parts.port or ""),
-        parts.username or "",
-    )
+    try:
+        parts = urlsplit(dsn)
+        return (
+            (parts.hostname or "").lower(),
+            str(parts.port or ""),
+            parts.username or "",
+        )
+    except ValueError as exc:
+        raise DatabaseError(
+            f"Cannot parse the database URL. {PLACEHOLDER_HINT}"
+        ) from exc
 
 
 def masked_endpoint(dsn: str) -> str:
@@ -142,13 +155,16 @@ def masked_endpoint(dsn: str) -> str:
     """
     if not dsn:
         return "(not set)"
-    parts = urlsplit(dsn)
-    host = parts.hostname or ""
-    port = f":{parts.port}" if parts.port else ""
-    database = (parts.path or "").lstrip("/")
-    user = parts.username or ""
-    target = f"{user}@{host}{port}/{database}" if user else f"{host}{port}/{database}"
-    return target
+    try:
+        parts = urlsplit(dsn)
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+        database = (parts.path or "").lstrip("/")
+        user = parts.username or ""
+    except ValueError:
+        # Never let reporting crash: an unparseable URL is a symptom to report.
+        return "(unparseable DSN - password placeholder not replaced?)"
+    return f"{user}@{host}{port}/{database}" if user else f"{host}{port}/{database}"
 
 
 def dsn_fingerprint(dsn: str) -> str:

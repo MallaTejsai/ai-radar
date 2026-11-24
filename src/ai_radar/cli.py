@@ -40,7 +40,12 @@ from .operations import (
 from .reporting import DigestBuilder
 from .settings import AppConfig, Settings, load_config
 from .storage import Database, DatabaseError, Repository, apply_migrations
-from .storage.db import assert_staging_target, dsn_fingerprint, masked_endpoint
+from .storage.db import (
+    assert_staging_target,
+    dsn_fingerprint,
+    masked_endpoint,
+    validate_dsn,
+)
 from .utils.logging import configure_logging, get_logger
 from .utils.net import SafeHttpClient
 from .utils.redact import scrub
@@ -82,8 +87,12 @@ def _staging_settings(config: AppConfig) -> Settings:
     settings = config.settings
     if not settings.ai_radar_staging:
         return settings
+    staging_dsn = settings.ai_radar_staging_database_url
+    # Shape first (readable message for an unreplaced [YOUR-PASSWORD] or a
+    # transaction-pooler port), then identity against production.
+    validate_dsn(staging_dsn, label="AI_RADAR_STAGING_DATABASE_URL")
     assert_staging_target(
-        settings.ai_radar_staging_database_url,
+        staging_dsn,
         staging=True,
         production_dsn=settings.database_url,
     )

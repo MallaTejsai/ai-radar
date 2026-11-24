@@ -21,7 +21,13 @@ import pytest
 
 from ai_radar.cli import _staging_settings
 from ai_radar.settings import Settings, load_config, reset_cache
-from ai_radar.storage.db import DatabaseError, dsn_fingerprint, masked_endpoint
+from ai_radar.storage.db import (
+    DatabaseError,
+    dsn_fingerprint,
+    endpoint_signature,
+    masked_endpoint,
+    validate_dsn,
+)
 
 PROD_DSN = (
     "postgresql://postgres.prodref:s3cret@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
@@ -109,6 +115,43 @@ def test_fingerprint_is_stable_distinct_and_short():
     # Non-reversible: no fragment of the DSN survives in the fingerprint.
     assert "stagingref" not in dsn_fingerprint(STAGING_DSN)
     assert "stagingpw" not in dsn_fingerprint(STAGING_DSN)
+
+
+#: Exactly what Supabase's Connect panel puts on the clipboard: the password is
+#: still the literal placeholder, and its brackets make the URI unparseable.
+PLACEHOLDER_DSN = (
+    "postgresql://postgres.stagingref:[YOUR-PASSWORD]@"
+    "aws-1-ap-southeast-2.pooler.supabase.com:5432/postgres"
+)
+
+
+def test_unreplaced_password_placeholder_is_reported_not_crashed(clean_config):
+    settings = _staging(ai_radar_staging_database_url=PLACEHOLDER_DSN)
+    config = clean_config.model_copy(update={"settings": settings})
+
+    # Must be a DatabaseError (exit 2 with a readable line), never a ValueError
+    # traceback from urlsplit.
+    with pytest.raises(DatabaseError) as excinfo:
+        _staging_settings(config)
+
+    message = str(excinfo.value)
+    assert "AI_RADAR_STAGING_DATABASE_URL" in message
+    assert "YOUR-PASSWORD" in message
+
+
+def test_validate_dsn_names_the_variable_the_operator_set():
+    with pytest.raises(DatabaseError, match="AI_RADAR_STAGING_DATABASE_URL is malformed"):
+        validate_dsn(PLACEHOLDER_DSN, label="AI_RADAR_STAGING_DATABASE_URL")
+
+
+def test_endpoint_signature_raises_database_error_not_value_error():
+    with pytest.raises(DatabaseError):
+        endpoint_signature(PLACEHOLDER_DSN)
+
+
+def test_reporting_survives_an_unparseable_dsn():
+    assert "unparseable" in masked_endpoint(PLACEHOLDER_DSN)
+    assert dsn_fingerprint(PLACEHOLDER_DSN) != "(none)"
 
 
 def test_staging_env_variable_names_match_the_documentation(monkeypatch):
