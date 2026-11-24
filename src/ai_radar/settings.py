@@ -101,6 +101,16 @@ class Settings(BaseSettings):
     google_drive_folder_id: str = ""
     restore_database_url: str = ""
 
+    # --- staging safety mode ---
+    #: ``AI_RADAR_STAGING=1`` validates the whole pipeline against a disposable
+    #: database with every external side effect switched off. See
+    #: docs/staging-validation.md. Staging mode reads ``staging_database_url``
+    #: instead of ``database_url``, so it can never fall back to production.
+    ai_radar_staging: bool = False
+    #: Dedicated staging DSN. Deliberately NOT ``DATABASE_URL``: staging mode never
+    #: reads the production URL, so it cannot fall back to it.
+    ai_radar_staging_database_url: str = ""
+
     # --- runtime knobs ---
     http_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
     http_max_bytes: int = Field(default=2_000_000, ge=10_000, le=20_000_000)
@@ -145,6 +155,37 @@ class Settings(BaseSettings):
             value = getattr(self, name)
             if isinstance(value, str) and looks_like_placeholder(value):
                 setattr(self, name, "")
+        return self
+
+    @model_validator(mode="after")
+    def _apply_staging_guards(self) -> "Settings":
+        """Structurally disable every external side effect in staging mode.
+
+        The disposable-database check (``assert_staging_target``) stops a staging
+        run from *writing* to production. This validator stops it from doing
+        anything else outside staging, even if real credentials happen to be in
+        ``.env``:
+
+        * no Telegram token or chat id -> the dispatcher is never constructed;
+        * no Gemini/Groq keys -> the router cannot call them (free.ai only);
+        * no heartbeat URL -> monitoring is not polluted by staging runs;
+        * no Drive credentials -> a staging backup can never upload into the
+          production folder, whose retention would delete real backups.
+        """
+        if not self.ai_radar_staging:
+            return self
+        for name in (
+            "telegram_bot_token",
+            "telegram_chat_id",
+            "gemini_api_key",
+            "groq_api_key",
+            "healthchecks_ping_url",
+            "google_oauth_client_id",
+            "google_oauth_client_secret",
+            "google_oauth_refresh_token",
+            "google_drive_folder_id",
+        ):
+            setattr(self, name, "")
         return self
 
     def missing_for(self, feature: Literal["research", "notify", "backup", "heartbeat", "ai"]) -> list[str]:

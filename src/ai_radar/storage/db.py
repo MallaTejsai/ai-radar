@@ -95,20 +95,89 @@ def validate_dsn(dsn: str | None) -> str:
     return dsn
 
 
+#: Substrings that mark a database as throwaway. "stag" is included so a
+#: Supabase project such as ``ai-radar-staging`` qualifies; the production
+#: database is named ``postgres`` and therefore never qualifies.
+DISPOSABLE_NAME_TAGS = ("test", "ci", "scratch", "sandbox", "stag")
+
+
 def is_disposable_database(dsn: str) -> bool:
     """Whether the target name looks like a throwaway database.
 
-    The destructive integration suite truncates tables; this guard stops it from
-    running against a real project that someone pointed ``TEST_DATABASE_URL`` at
-    by mistake. Names containing test/ci/scratch/sandbox are accepted, and an
-    explicit override exists for unusual setups.
+    The destructive integration suite truncates tables, and a staging run must
+    never write to production; this guard stops both from touching a real project
+    that someone pointed a variable at by mistake.
     """
     try:
         parts = urlsplit(dsn)
     except ValueError:
         return False
     name = (parts.path or "").lstrip("/").split("?")[0].lower()
-    return any(tag in name for tag in ("test", "ci", "scratch", "sandbox"))
+    return any(tag in name for tag in DISPOSABLE_NAME_TAGS)
+
+
+def endpoint_signature(dsn: str) -> tuple[str, str, str]:
+    """Identify the server a DSN reaches: (host, port, user).
+
+    Deliberately excludes the database name: Supabase names every database
+    ``postgres``, so two different Supabase projects differ in host and user (the
+    project ref), never in the database name.
+    """
+    parts = urlsplit(dsn)
+    return (
+        (parts.hostname or "").lower(),
+        str(parts.port or ""),
+        parts.username or "",
+    )
+
+
+def assert_staging_target(
+    staging_dsn: str,
+    *,
+    staging: bool,
+    production_dsn: str = "",
+) -> None:
+    """Refuse a staging run that could reach the production database.
+
+    Staging mode never reads ``DATABASE_URL``; it reads a dedicated
+    ``AI_RADAR_STAGING_DATABASE_URL``. That is the primary guarantee: a forgotten
+    override cannot fall back to production, because production is never read.
+
+    Two further checks close the copy/paste gap:
+
+    * the staging URL must be present;
+    * it must not reach the same server as ``DATABASE_URL``. Supabase database
+      names are always ``postgres``, so identity is host+port+user (the project
+      ref), not the database name.
+
+    When no production DSN is known (a machine that only ever sees staging), the
+    database name must look disposable instead.
+
+    Messages never contain the DSN.
+    """
+    if not staging:
+        return
+    if not staging_dsn:
+        raise DatabaseError(
+            "AI_RADAR_STAGING=1 requires AI_RADAR_STAGING_DATABASE_URL to point at "
+            "a disposable staging database, but it is not set. Production is never "
+            "read in staging mode."
+        )
+    if production_dsn:
+        if endpoint_signature(staging_dsn) == endpoint_signature(production_dsn):
+            raise DatabaseError(
+                "AI_RADAR_STAGING=1 refuses this staging DATABASE_URL: it reaches the "
+                "same server and user as DATABASE_URL, so it is the production "
+                "project (Supabase names every database 'postgres'). Use a separate "
+                "staging project."
+            )
+        return
+    if not is_disposable_database(staging_dsn):
+        raise DatabaseError(
+            "AI_RADAR_STAGING=1 cannot verify this staging DATABASE_URL: there is no "
+            "DATABASE_URL to compare against, and the database name does not contain "
+            "test, ci, scratch, sandbox or stag."
+        )
 
 
 class Database:

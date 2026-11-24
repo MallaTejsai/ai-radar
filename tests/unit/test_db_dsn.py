@@ -10,7 +10,13 @@ from __future__ import annotations
 
 import pytest
 
-from ai_radar.storage.db import Database, DatabaseError, is_disposable_database, validate_dsn
+from ai_radar.storage.db import (
+    Database,
+    DatabaseError,
+    assert_staging_target,
+    is_disposable_database,
+    validate_dsn,
+)
 
 SESSION_POOLER = (
     "postgresql://postgres.abcdefghijklm:secret@"
@@ -54,6 +60,7 @@ def test_empty_dsn_is_still_a_configuration_error():
     [
         ("postgresql://u:p@h:5432/ai_radar_test", True),
         ("postgresql://u:p@h:5432/ai_radar_ci", True),
+        ("postgresql://u:p@h:5432/ai-radar-staging", True),
         ("postgresql://u:p@h:5432/scratch_db", True),
         ("postgresql://u:p@h:5432/postgres", False),
         ("postgresql://u:p@h:5432/ai_radar", False),
@@ -63,6 +70,62 @@ def test_empty_dsn_is_still_a_configuration_error():
 )
 def test_only_disposable_databases_are_flagged_for_destructive_tests(dsn, expected):
     assert is_disposable_database(dsn) is expected
+
+
+#: A second Supabase project. Supabase names every database ``postgres``, so the
+#: only thing that distinguishes it from production is host + user (project ref).
+STAGING_POOLER = (
+    "postgresql://postgres.stagingref:stagingpw@"
+    "aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
+)
+
+
+def test_staging_mode_accepts_a_separate_supabase_project():
+    assert (
+        assert_staging_target(
+            STAGING_POOLER, staging=True, production_dsn=SESSION_POOLER
+        )
+        is None
+    )
+
+
+def test_staging_mode_refuses_the_production_endpoint():
+    # Same host/port/user as production. The database name is "postgres" in both,
+    # so a name check cannot tell them apart; the endpoint check must.
+    with pytest.raises(DatabaseError, match="same server"):
+        assert_staging_target(SESSION_POOLER, staging=True, production_dsn=SESSION_POOLER)
+
+
+def test_staging_mode_requires_a_dedicated_staging_url():
+    # Staging never falls back to DATABASE_URL, so an empty staging URL is fatal
+    # even when production is configured.
+    with pytest.raises(DatabaseError, match="not set"):
+        assert_staging_target("", staging=True, production_dsn=SESSION_POOLER)
+
+
+def test_staging_without_production_requires_a_disposable_name():
+    with pytest.raises(DatabaseError, match="cannot verify"):
+        assert_staging_target(STAGING_POOLER, staging=True)
+    assert (
+        assert_staging_target(
+            "postgresql://u:p@h:5432/ai_radar_test", staging=True
+        )
+        is None
+    )
+
+
+def test_staging_guard_is_inert_when_staging_is_off():
+    assert assert_staging_target(SESSION_POOLER, staging=False) is None
+    assert assert_staging_target("", staging=False) is None
+
+
+def test_staging_refusal_never_echoes_the_dsn():
+    with pytest.raises(DatabaseError) as excinfo:
+        assert_staging_target(SESSION_POOLER, staging=True, production_dsn=SESSION_POOLER)
+    message = str(excinfo.value)
+    assert "secret" not in message
+    assert "pooler.supabase.com" not in message
+    assert "abcdefghijklm" not in message
 
 
 def test_validate_dsn_returns_the_dsn_and_refuses_transaction_pooler():

@@ -38,8 +38,9 @@ from .operations import (
     verify_only,
 )
 from .reporting import DigestBuilder
-from .settings import AppConfig, load_config
-from .storage import Database, Repository, apply_migrations
+from .settings import AppConfig, Settings, load_config
+from .storage import Database, DatabaseError, Repository, apply_migrations
+from .storage.db import assert_staging_target
 from .utils.logging import configure_logging, get_logger
 from .utils.net import SafeHttpClient
 from .utils.redact import scrub
@@ -71,6 +72,26 @@ class AppContext:
     drive: DriveClient | None
 
 
+def _staging_settings(config: AppConfig) -> Settings:
+    """Return the settings a run should use, honouring staging mode.
+
+    In staging mode the effective database is ``AI_RADAR_STAGING_DATABASE_URL``,
+    never ``DATABASE_URL``. Production is therefore not merely *avoided* - it is
+    never read, so a forgotten override cannot reach it.
+    """
+    settings = config.settings
+    if not settings.ai_radar_staging:
+        return settings
+    assert_staging_target(
+        settings.ai_radar_staging_database_url,
+        staging=True,
+        production_dsn=settings.database_url,
+    )
+    return settings.model_copy(
+        update={"database_url": settings.ai_radar_staging_database_url}
+    )
+
+
 @asynccontextmanager
 async def build_context(
     config: AppConfig,
@@ -78,7 +99,9 @@ async def build_context(
     need_db: bool = True,
     dry_run: bool = False,
 ) -> AsyncIterator[AppContext]:
-    settings = config.settings
+    # Raises DatabaseError before any connection if staging mode is misconfigured.
+    settings = _staging_settings(config)
+
     http = SafeHttpClient(
         max_bytes=settings.http_max_bytes,
         timeout=settings.http_timeout_seconds,
@@ -437,7 +460,18 @@ async def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
     def record(name: str, ok: bool, detail: str, *, blocking: bool = True) -> None:
         checks.append({"check": name, "ok": ok, "detail": detail, "blocking": blocking})
 
-    settings = config.settings
+    try:
+        settings = _staging_settings(config)
+    except DatabaseError as exc:
+        record("staging target", False, str(exc))
+        return _render_doctor_checks(checks)
+    if settings.ai_radar_staging:
+        record(
+            "staging target",
+            True,
+            "separate endpoint from DATABASE_URL; production is never read",
+        )
+
     record(
         "configuration",
         True,
@@ -535,7 +569,14 @@ async def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
                 record(label, False, f"{exc.kind}: {exc}", blocking=False)
 
         # Telegram
-        if ctx.telegram is None:
+        if settings.ai_radar_staging:
+            record(
+                "telegram",
+                True,
+                "disabled in staging mode (AI_RADAR_STAGING=1); nothing can be sent",
+                blocking=False,
+            )
+        elif ctx.telegram is None:
             record("telegram", False, "bot token / chat id not set")
         else:
             try:
@@ -690,6 +731,11 @@ def main(argv: list[str] | None = None) -> int:
         return _run_async(args.func(config, args))
     except PreconditionError as exc:
         print(f"missing configuration: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+    except DatabaseError as exc:
+        # Configuration-level database problems (malformed DSN, staging target
+        # refused) must be readable, never a traceback.
+        print(f"database error: {scrub(str(exc))}", file=sys.stderr)
         return EXIT_CONFIG
     except (BackupError, RestoreError) as exc:
         print(f"backup/restore failed: {exc}", file=sys.stderr)

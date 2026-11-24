@@ -23,7 +23,8 @@ Status vocabulary: **PASSED** · **VERIFIED** · **PARTIAL** · **NOT TESTED** �
 | **Production deployed** | **NO** | No Git remote exists; nothing has been pushed, no workflow has ever run in the cloud. |
 | **PC-independent operation** | **NOT VERIFIED** | Requires a real cloud run with the PC powered off. Not attempted. |
 | **Safe to push to GitHub now** | **YES** | Schedules are gated off by default (§6) and manual dispatch cannot notify (§7). |
-| **Safe to run `research --dry-run` now** | **Only with your approval** | It writes to production and spends free.ai tokens — see §3. |
+| **Safe to run `research --dry-run` against production** | **NO — superseded** | It writes production rows and spends free.ai tokens. Validate on staging instead: §3A. |
+| **Safe to run the full pipeline on staging** | **READY, NOT EXECUTED** | Procedure, guards and tests are in place; needs a second Supabase project — §3A. |
 
 `PC_INDEPENDENCE_STATUS = NOT_VERIFIED`
 `PRODUCTION_DEPLOYMENT_STATUS = NOT_DEPLOYED`
@@ -34,7 +35,7 @@ Status vocabulary: **PASSED** · **VERIFIED** · **PARTIAL** · **NOT TESTED** �
 
 | # | Check | Command | Result |
 |---|---|---|---|
-| 1 | Full offline suite | `python -m pytest tests -o addopts="" -q` | **326 passed, 20 skipped, 3.80 s** |
+| 1 | Full offline suite | `python -m pytest tests -o addopts="" -q` | **341 passed, 20 skipped, 3.97 s** (326 before the staging work) |
 | 2 | CI-equivalent selection | `pytest -m "not postgres and not live"` (strict markers) | **PASSED**, exit 0 |
 | 3 | Byte compilation | `python -m compileall -q src` | exit 0 |
 | 4 | Source registry | `ai-radar sources --validate` | 24 sources, 7 categories, `problems: []` |
@@ -42,7 +43,11 @@ Status vocabulary: **PASSED** · **VERIFIED** · **PARTIAL** · **NOT TESTED** �
 | 6 | Schema + write paths (non-destructive) | `python scripts/verify_database.py` | **14/14 PASS**, 13 tables, 0 leftover rows |
 | 7 | Live collection, all sources | `ai-radar collect` | **24/24 sources, 436 entries** |
 | 8 | Secret scan over `git ls-files` | pattern scan (token / API key / PEM / DSN) | 0 real secrets; only synthetic fixtures |
-| 9 | Git state | `git rev-parse HEAD` | `97ca290…`, branch `main`, **no remote, no tags** |
+| 9 | Git state | `git rev-parse HEAD` | `28a87a9` + the staging commit in §12, branch `main`, **no remote, no tags** |
+| 10 | Staging guard — no staging URL | `AI_RADAR_STAGING=1 ai-radar doctor --database-only` | `[FAIL] staging target` "not set", **exit 2**, no connection opened |
+| 11 | Staging guard — production endpoint copied in | same, `AI_RADAR_STAGING_DATABASE_URL` = `DATABASE_URL` | `[FAIL] staging target` "same server and user", **exit 2** |
+| 12 | Staging guard — separate project, unreachable host | same, staging DSN on `staging.invalid` | `[PASS] staging target` then `[FAIL] database` — fails **closed**, exit 2 |
+| 13 | Staging guard on the run path | `AI_RADAR_STAGING=1 ai-radar research` with the production endpoint | refused before any collection or write, **exit 2** |
 
 The 20 skipped tests are listed with their prerequisites in §8. They are not
 passes and are not counted as such.
@@ -192,7 +197,73 @@ behaviour was changed.
 
 ### 3.4 Status
 
-**NOT EXECUTED.** Awaiting your explicit approval.
+**NOT EXECUTED — and no longer the recommended path.** See §3A: the same
+validation can be obtained on a disposable database with no production writes and
+no risk of suppressing the first real alert.
+
+---
+
+## 3A. Safest validation path: staging (prepared, not executed)
+
+The complete runbook is [`docs/staging-validation.md`](docs/staging-validation.md).
+This section is the summary of what changed and why.
+
+### 3A.1 Decision
+
+The production dry run is replaced by a **staging run**: the same code path, the
+same writes, the same single live provider, against a database that is not
+production.
+
+### 3A.2 Four guards, three of them structural
+
+| # | Guard | Effect |
+|---|---|---|
+| 1 | Staging reads `AI_RADAR_STAGING_DATABASE_URL`, never `DATABASE_URL` | production is never read, so a forgotten override cannot fall back to it |
+| 2 | Endpoint identity refusal (host + port + user) | a staging URL that is the production project is refused before connecting. Database names are not used: Supabase names every database `postgres` |
+| 3 | `Settings` blanks Telegram, Gemini, Groq, healthchecks and all Drive credentials | no message, no other provider, no monitoring pollution, and **no `backup` run can delete production Drive backups via retention** |
+| 4 | `doctor` pre-flight refuses before opening a connection | a misconfigured staging run exits 2 instead of touching any database |
+
+Guards 1 and 3 are enforced by construction, not by operator discipline: with
+`AI_RADAR_STAGING=1`, an absent staging URL is a hard error even though production
+is configured and working.
+
+### 3A.3 What it exercises
+
+Collection (24 sources) → normalization → in-batch and stored-memory
+deduplication → evidence verification and verdicts → live free.ai analysis (≤2
+calls) → deterministic fallback → scoring and priority → persistence
+(`discoveries`, `discovery_sources`, `analysis_results`, `pricing_history`,
+`sources`, `workflow_runs`, `provider_usage`, `system_state`, `analysis_cache`).
+
+A **second** identical run proves deduplication and the analysis cache at **zero**
+provider cost: `after_dedup == 0`, `persisted_new == 0`, no new `provider_usage`
+rows.
+
+### 3A.4 Requirements and cost
+
+| Item | Value |
+|---|---|
+| Required from you | one Supabase project (`ai-radar-staging`) + its **session-pooler** DSN |
+| Required variables | `AI_RADAR_STAGING=1`, `AI_RADAR_STAGING_DATABASE_URL`, existing `FREEAI_API_KEY` |
+| free.ai | ≤ 2 calls, ~2–4 K tokens on run 1; **0** on run 2 |
+| Gemini / Groq | **0 calls — structurally unreachable** |
+| Telegram / Drive | **0 messages, 0 operations — structurally unreachable** |
+| Production | **0 writes, 0 reads changed** |
+| Time / money | ~1–2 min per run / ₹0 |
+
+### 3A.5 Constraints worth knowing
+
+- Supabase Free allows **2 active projects**. Staging takes the second, so the
+  restore drill and the 16 destructive tests must reuse this same project
+  **after** the pipeline validation, since they truncate every table.
+- `AI_RADAR_STAGING` must be set in the shell only, never in `.env`.
+- Still **not** covered by staging: GitHub Actions scheduling, heartbeats, real
+  Telegram delivery, Drive backup, PC independence.
+
+### 3A.6 Status
+
+**PREPARED. NOT EXECUTED.** Nothing was created, connected, migrated or run.
+Awaiting approval of the procedure in §14.
 
 ---
 
@@ -205,7 +276,7 @@ behaviour was changed.
 | 3 | No Git remote / no `gh` CLI | create the repository, authenticate `gh` | everything cloud |
 | 4 | Gemini / Groq keys absent | optional: add keys | fallback tier live test |
 | 5 | No Google OAuth grant | Cloud console + `scripts/google_oauth_authorize.py` | backup, restore drill |
-| 6 | No disposable database | a second Supabase project named e.g. `ai-radar-test` | 16 destructive tests, restore drill |
+| 6 | No disposable database | a second Supabase project named e.g. `ai-radar-staging` (also serves §3A and the restore drill) | staging validation, 16 destructive tests, restore drill |
 | 7 | No `HEALTHCHECKS_PING_URL` | create the check | external monitoring |
 | 8 | No PC-off window | shut the PC down | PC independence |
 | 9 | Confidence threshold is a 24-case seed calibration | larger labelled set | statistical claim only |
@@ -537,13 +608,21 @@ F1–F4 are green.
 | `tests/unit/test_telegram_client.py` | `getChat` read-only tests |
 | `README.md`, `docs/deployment.md`, `docs/cloud_integration_checklist.md` | gate, Telegram procedure, dry-run caveat |
 | `FINAL_V1_ACCEPTANCE_REPORT.md` | this report |
+| `src/ai_radar/storage/db.py` | `endpoint_signature()`; `assert_staging_target()` refuses the production endpoint |
+| `src/ai_radar/settings.py` | `AI_RADAR_STAGING` / `AI_RADAR_STAGING_DATABASE_URL`; staging blanks Telegram, Gemini, Groq, healthchecks, Drive |
+| `src/ai_radar/cli.py` | `_staging_settings()` used by `build_context` and `doctor`; `DatabaseError` → exit 2 |
+| `tests/unit/test_staging_mode.py` | env names, blanking, DSN swap, refusal (new) |
+| `tests/unit/test_db_dsn.py` | staging target cases |
+| `docs/staging-validation.md` | the runbook (new) |
 
 ---
 
 ## 13. Limits of this report
 
 - No Telegram message was sent. No FreeAI/Gemini/Groq inference call was made. No
-  research run (dry or real) was executed. No GitHub push or workflow run occurred.
+  research run (dry or real) was executed, on any database. The staging procedure
+  in §3A was prepared and its guards were exercised only on the refusal paths
+  (no staging database exists yet, so nothing was connected to or migrated).
   No Supabase schema or data was modified or reset. No Google OAuth flow and no
   Drive operation was performed.
 - Python 3.13 was not available here; only the 3.12 matrix leg was executed.
@@ -556,13 +635,21 @@ F1–F4 are green.
 
 ## 14. Next action requiring your approval
 
-Exactly one external operation is queued:
-**a single `research --dry-run`** (≤2 free.ai calls, ~2–4 K tokens, writes to
-`discoveries`/`analysis_results`/`sources`/`workflow_runs`/`provider_usage`/
-`system_state`/`analysis_cache`, no Telegram).
+Exactly one external operation is queued, and it is **not** a production dry run:
 
-Approve it and I will execute, then report the run JSON and the resulting row
-counts. Approve nothing and nothing else happens.
+> **Create a second Supabase project (`ai-radar-staging`) and approve two staging
+> `research` runs** against it (≤2 free.ai calls on the first, 0 on the second,
+> no Telegram, no Gemini, no Groq, no Drive, no production writes).
+
+Procedure: [`docs/staging-validation.md`](docs/staging-validation.md). Steps 1–4
+of §5, then the verification queries, then a production-untouched check.
+
+Blocker to clear first: the project and its session-pooler DSN. Supabase Free
+allows two active projects, so this slot also serves the restore drill and the
+destructive suite later — run those *after* the pipeline validation.
+
+Approve and I will execute, then report both run JSONs, the query output and the
+before/after production row counts. Approve nothing and nothing else happens.
 
 ---
 

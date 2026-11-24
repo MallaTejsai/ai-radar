@@ -106,6 +106,7 @@ docs/                architecture, setup, deployment, security, recovery, cost
 ## Documentation
 
 - [**Final V1 acceptance report**](FINAL_V1_ACCEPTANCE_REPORT.md)
+- [**Staging validation before production**](docs/staging-validation.md)
 - [Pre-deployment audit checklist](docs/pre_deployment_audit.md)
 - [Cloud integration checklist](docs/cloud_integration_checklist.md)
 - [Final pre-deployment audit](docs/FINAL_PRE_DEPLOYMENT_AUDIT.md)
