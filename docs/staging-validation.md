@@ -159,10 +159,15 @@ python -m ai_radar research --trigger manual
 #   in staging mode, so both invocations are notification-free. Use plain
 #   `research` so the code path is identical to production.
 
-# --- 4. prove deduplication and the analysis cache ----------------------------
+# --- 4. second run: dedupe against stored memory + analysis cache ------------
 python -m ai_radar research --trigger manual
-#   expect: entries_collected > 0, after_dedup == 0, persisted_new == 0,
-#           and 0 new provider calls (all analyses hit analysis_cache)
+#   expect: entries_collected > 0 (the feeds move between runs) and
+#           after_dedup < entries_collected, because keys already stored as
+#           discoveries and in-batch duplicates are removed.
+#   Only the first max_analyses_per_run (default 40) survivors are analysed and
+#   persisted, so persisted_new is normally > 0 on a live feed. Analyses found in
+#   analysis_cache cost no provider calls. after_dedup reaches 0 only when the
+#   sources produced nothing new since the previous run.
 
 # --- 5. read the evidence (read-only SQL on the STAGING project) --------------
 ```
@@ -212,8 +217,9 @@ select source_id, health_status, consecutive_failures, records_collected
 | `alerts_sent` | **0** |
 | `deliveries` | **0 rows** |
 | `provider_usage` run 1 | `freeai` with ≤ 2 calls, ≤ ~4 K tokens |
-| `provider_usage` run 2 | no new calls (cache hits) |
-| `after_dedup` / `persisted_new` run 2 | `0` / `0` |
+| `provider_usage` run 2 | 0 new calls for cached analyses; otherwise ≤ 2 `freeai` |
+| `after_dedup` run 2 | < `entries_collected` (stored keys + in-batch duplicates removed) |
+| `persisted_new` run 2 | up to `max_analyses_per_run` (default 40); `0` only if nothing new arrived |
 | `discoveries` verdicts | mixture of `CONFIRMED` / `PARTIAL`; low confidence absent entirely |
 
 ---

@@ -79,7 +79,7 @@ passes and are not counted as such.
 | Weights 30/25/20/15/10, 0–100, 1/5–5/5 mapping | PASSED | `scoring.py`, scoring tests |
 | Confidence separate from priority; 0.57 operating threshold | PASSED | `confidence.py`, `config/confidence_thresholds.json` (explicitly *not* statistically calibrated) |
 | Low-confidence discarded completely | PASSED | pipeline stage 8; no row, no alert, no digest entry |
-| free.ai preferred, budget-capped | **PASSED live** | one authenticated call, HTTP 200, validated payload, 571 tokens |
+| free.ai preferred, budget-capped | **provider PASSED live; in-pipeline wiring FIXED** | one authenticated call, HTTP 200, 571 tokens (`scripts/verify_freeai.py`, which passes no budget lookup). The pipeline's budget lookup was miswired and disabled the provider on every run — found by the staging run on 2026-11-24 and fixed; end-to-end free.ai in the pipeline remains **NOT TESTED** until the next staging run |
 | Rolling 24 h budget 25 000 tokens, ≤2 calls/run, 402 = quota, no retry | PASSED | `intelligence/freeai.py`, budget tests |
 | Gemini → Groq → deterministic fallback | PASSED (unit) | router/circuit-breaker tests; **live NOT TESTED** (no keys) |
 | Usage accounting to `provider_usage` | PASSED (unit + schema) | live rows not yet produced |
@@ -235,9 +235,11 @@ calls) → deterministic fallback → scoring and priority → persistence
 (`discoveries`, `discovery_sources`, `analysis_results`, `pricing_history`,
 `sources`, `workflow_runs`, `provider_usage`, `system_state`, `analysis_cache`).
 
-A **second** identical run proves deduplication and the analysis cache at **zero**
-provider cost: `after_dedup == 0`, `persisted_new == 0`, no new `provider_usage`
-rows.
+A **second** run shows deduplication: `after_dedup` drops the keys already stored
+as discoveries plus in-batch duplicates. It does not go to zero while the feeds
+keep publishing, and only the first `max_analyses_per_run` (default 40) survivors
+are analysed and persisted — so `persisted_new > 0` on a live feed is expected, not
+a failure. Analyses already in `analysis_cache` cost no provider calls.
 
 ### 3A.4 Requirements and cost
 
@@ -260,10 +262,40 @@ rows.
 - Still **not** covered by staging: GitHub Actions scheduling, heartbeats, real
   Telegram delivery, Drive backup, PC independence.
 
-### 3A.6 Status
+### 3A.6 Executed on 2026-11-24 — staging is live
 
-**PREPARED. NOT EXECUTED.** Nothing was created, connected, migrated or run.
-Awaiting approval of the procedure in §14.
+Staging project `rderzgasqslhzirxbgec` (`ap-southeast-2`) was created, migrated and
+run twice. Production `wgbuqjegdtowbkadjkft` (`ap-northeast-1`) was never connected.
+
+| Step | Result |
+|---|---|
+| `doctor --database-only` before migration | `[PASS] staging target` (staging vs production masked, different endpoints), `[FAIL] migrations schema not applied yet`, exit 2 |
+| `migrate` run 1 | `001_initial_schema`, `002_runtime_state`, `003_freeai_provider` applied, exit 0 |
+| `migrate` run 2 | `{"applied": []}`, exit 0 — idempotent |
+| `doctor --database-only` after migration | **6/6 PASS**, exit 0 |
+| Schema | 13 public tables |
+| `research` run 1 | completed, 24/24 sources, 661 → 320 after dedup, 320 verified, 23 low-confidence discarded, 16 qualified, 17 persisted, **0 alerts**, 0 source failures |
+| `research` run 2 | completed, 24/24 sources, 175 → 112 after dedup, 112 verified, 40 qualified, 40 persisted, **0 alerts** |
+| Persistence | 57 discoveries (45 `CONFIRMED`, 12 `PARTIAL`), 57 evidence rows, 57 analysis rows, 57 pricing rows, all 24 sources `healthy` |
+| Notifications | `deliveries` 0 rows, `daily_digests` 0 rows — staging mode kept Telegram unreachable |
+| Production | not connected at any point; no read, no write |
+
+**Defect found by this run (fixed in the working tree).** The pipeline passed
+`repo.provider_tokens_last_24h` — which requires a provider argument — as the
+free.ai budget lookup, so every budget check raised `TypeError`, the provider was
+disabled for the run, and all 80 analyses fell back to deterministic while the run
+still reported `completed`. `provider_usage` recorded 4 failed `freeai` attempts
+(2 per run) and 80 `deterministic` rows. The lookup is now bound to
+`Provider.FREEAI.value` by `cli._freeai_usage_lookup`, with a regression test.
+
+**Consequence for acceptance:** the pipeline has never completed a free.ai
+analysis. A third staging run is required to prove that path end to end; until
+then the free.ai-in-pipeline row in §2.B stays **NOT TESTED**.
+
+### 3A.7 Status
+
+**EXECUTED (two runs).** free.ai end-to-end remains the only open item from this
+phase. No deployment, push, schedule or production change was made.
 
 ---
 
@@ -614,6 +646,9 @@ F1–F4 are green.
 | `tests/unit/test_staging_mode.py` | env names, blanking, DSN swap, refusal (new) |
 | `tests/unit/test_db_dsn.py` | staging target cases |
 | `docs/staging-validation.md` | the runbook (new) |
+| `src/ai_radar/cli.py` | `_freeai_usage_lookup()` binds `Provider.FREEAI` into the budget lookup (defect found by the staging run) |
+| `tests/unit/test_freeai.py` | regression test for the bound lookup |
+| `FINAL_V1_ACCEPTANCE_REPORT.md`, `docs/staging-validation.md` | staging execution results; corrected second-run expectations |
 
 ---
 
@@ -635,21 +670,21 @@ F1–F4 are green.
 
 ## 14. Next action requiring your approval
 
-Exactly one external operation is queued, and it is **not** a production dry run:
+Exactly one external operation is queued:
 
-> **Create a second Supabase project (`ai-radar-staging`) and approve two staging
-> `research` runs** against it (≤2 free.ai calls on the first, 0 on the second,
-> no Telegram, no Gemini, no Groq, no Drive, no production writes).
+> **A third staging `research` run** against `rderzgasqslhzirxbgec`, to prove the
+> free.ai path that the first two runs proved broken (≤2 free.ai calls, no
+> Telegram, no Gemini, no Groq, no Drive, no production writes).
 
-Procedure: [`docs/staging-validation.md`](docs/staging-validation.md). Steps 1–4
-of §5, then the verification queries, then a production-untouched check.
+The staging project, schema and two completed runs exist (§3A.6). The budget-lookup
+defect is fixed and covered by a test, but the fix has not been exercised against
+the real API from inside the pipeline.
 
-Blocker to clear first: the project and its session-pooler DSN. Supabase Free
-allows two active projects, so this slot also serves the restore drill and the
-destructive suite later — run those *after* the pipeline validation.
+Expected on success: `ai_provider_counts` containing `freeai` (1–2 calls) with
+`ai_errors: 0`, and a non-zero billed token count in `provider_usage`.
 
-Approve and I will execute, then report both run JSONs, the query output and the
-before/after production row counts. Approve nothing and nothing else happens.
+Approve and I will execute it and report the run JSON and the provider rows.
+Approve nothing and nothing else happens.
 
 ---
 

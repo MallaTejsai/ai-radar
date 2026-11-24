@@ -10,20 +10,21 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import json
 import sys
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 import yaml
 from psycopg.errors import UndefinedTable
 
 from .collectors import collect_all
 from .intelligence import FreeAIProvider, GeminiProvider, GroqProvider, IntelligenceEngine, ProviderError
-from .models.core import RunStatus
+from .models.core import Provider, RunStatus
 from .notifications import DeliveryDispatcher, TelegramClient, TelegramError
 from .operations import (
     BackupError,
@@ -75,6 +76,22 @@ class AppContext:
     telegram: TelegramClient | None
     heartbeat: HeartbeatReporter | None
     drive: DriveClient | None
+
+
+def _freeai_usage_lookup(
+    repo: Repository | None,
+) -> Callable[[], Awaitable[int]] | None:
+    """Build the free.ai rolling-budget lookup, with the provider bound.
+
+    ``Repository.provider_tokens_last_24h`` takes a provider name. Passing the
+    bound method straight through gave the router a zero-argument callable that
+    raised ``TypeError`` on every call, so free.ai was disabled for the whole run
+    and every analysis silently fell back to the deterministic provider. Binding
+    ``Provider.FREEAI`` here is what makes the daily token budget real.
+    """
+    if repo is None:
+        return None
+    return functools.partial(repo.provider_tokens_last_24h, Provider.FREEAI.value)
 
 
 def _staging_settings(config: AppConfig) -> Settings:
@@ -139,7 +156,7 @@ async def build_context(
             client=http,
             cache=repo,
             metrics=repo,
-            freeai_usage_lookup=repo.provider_tokens_last_24h if repo is not None else None,
+            freeai_usage_lookup=_freeai_usage_lookup(repo),
         )
         verifier = EvidenceVerifier(http, config.scoring.signals)
 

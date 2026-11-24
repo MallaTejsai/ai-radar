@@ -171,6 +171,32 @@ async def test_a_failing_budget_lookup_fails_closed():
     assert excinfo.value.kind == "unavailable"
 
 
+async def test_the_cli_binds_the_provider_into_the_budget_lookup():
+    """Regression: the CLI used to pass `repo.provider_tokens_last_24h` unbound.
+
+    That method takes a provider name, so the router's zero-argument call raised
+    TypeError, the provider was disabled as `unavailable`, and free.ai was skipped
+    for every discovery in the run while the report still said "completed".
+    """
+    from ai_radar.cli import _freeai_usage_lookup
+
+    class Repo:
+        def __init__(self) -> None:
+            self.seen: list[str] = []
+
+        async def provider_tokens_last_24h(self, provider: str) -> int:
+            self.seen.append(provider)
+            return 1_234
+
+    repo = Repo()
+    lookup = _freeai_usage_lookup(repo)
+
+    assert lookup is not None
+    assert await lookup() == 1_234
+    assert repo.seen == ["freeai"]
+    assert _freeai_usage_lookup(None) is None
+
+
 def test_freeai_is_first_in_the_router_chain():
     from ai_radar.intelligence import IntelligenceEngine
 
