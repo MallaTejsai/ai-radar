@@ -40,7 +40,7 @@ from .operations import (
 from .reporting import DigestBuilder
 from .settings import AppConfig, Settings, load_config
 from .storage import Database, DatabaseError, Repository, apply_migrations
-from .storage.db import assert_staging_target
+from .storage.db import assert_staging_target, dsn_fingerprint, masked_endpoint
 from .utils.logging import configure_logging, get_logger
 from .utils.net import SafeHttpClient
 from .utils.redact import scrub
@@ -466,11 +466,20 @@ async def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
         record("staging target", False, str(exc))
         return _render_doctor_checks(checks)
     if settings.ai_radar_staging:
-        record(
-            "staging target",
-            True,
-            "separate endpoint from DATABASE_URL; production is never read",
-        )
+        # Report the masked target so the operator can confirm identity without
+        # the DSN ever appearing in output. The production URL is used only for
+        # the endpoint comparison above - no connection is ever opened with it.
+        production = config.settings.database_url
+        detail = f"staging {masked_endpoint(settings.database_url)}"
+        if production:
+            detail += (
+                f"; production {masked_endpoint(production)}"
+                "; different endpoints, production never connected"
+            )
+        else:
+            detail += "; no production DATABASE_URL to compare; disposable name accepted"
+        detail += f"; fingerprint {dsn_fingerprint(settings.database_url)}"
+        record("staging target", True, detail)
 
     record(
         "configuration",

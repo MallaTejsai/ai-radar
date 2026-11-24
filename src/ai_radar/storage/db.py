@@ -8,6 +8,7 @@ pipeline fails loudly rather than pretending to remember things.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
@@ -129,6 +130,36 @@ def endpoint_signature(dsn: str) -> tuple[str, str, str]:
         str(parts.port or ""),
         parts.username or "",
     )
+
+
+def masked_endpoint(dsn: str) -> str:
+    """Describe where a DSN points, with the password removed.
+
+    Example: ``postgres.stagingref@aws-0-ap-south-1.pooler.supabase.com:5432/postgres``.
+
+    Safe to print and to paste into a report: the password never appears, and the
+    rest is what a person needs in order to confirm which project a run will use.
+    """
+    if not dsn:
+        return "(not set)"
+    parts = urlsplit(dsn)
+    host = parts.hostname or ""
+    port = f":{parts.port}" if parts.port else ""
+    database = (parts.path or "").lstrip("/")
+    user = parts.username or ""
+    target = f"{user}@{host}{port}/{database}" if user else f"{host}{port}/{database}"
+    return target
+
+
+def dsn_fingerprint(dsn: str) -> str:
+    """A short, non-reversible fingerprint of a DSN, for operator confirmation.
+
+    Two runs agree on the fingerprint only when they use the same string, so it
+    proves "this is the URL I set" without revealing any part of it.
+    """
+    if not dsn:
+        return "(none)"
+    return hashlib.sha256(dsn.encode("utf-8")).hexdigest()[:16]
 
 
 def assert_staging_target(

@@ -21,7 +21,7 @@ import pytest
 
 from ai_radar.cli import _staging_settings
 from ai_radar.settings import Settings, load_config, reset_cache
-from ai_radar.storage.db import DatabaseError
+from ai_radar.storage.db import DatabaseError, dsn_fingerprint, masked_endpoint
 
 PROD_DSN = (
     "postgresql://postgres.prodref:s3cret@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
@@ -89,6 +89,26 @@ def test_staging_keeps_freeai_and_the_call_cap():
     assert settings.freeai_api_key == "sk-free-abc123def456"
     assert settings.freeai_max_calls_per_run == 2
     assert settings.freeai_daily_token_budget == 25_000
+
+
+def test_masked_endpoint_identifies_the_project_without_the_password():
+    masked = masked_endpoint(STAGING_DSN)
+    assert masked == (
+        "postgres.stagingref@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
+    )
+    assert "stagingpw" not in masked
+    assert "s3cret" not in masked_endpoint(PROD_DSN)
+    assert masked_endpoint("") == "(not set)"
+
+
+def test_fingerprint_is_stable_distinct_and_short():
+    assert dsn_fingerprint(STAGING_DSN) == dsn_fingerprint(STAGING_DSN)
+    assert dsn_fingerprint(STAGING_DSN) != dsn_fingerprint(PROD_DSN)
+    assert len(dsn_fingerprint(STAGING_DSN)) == 16
+    assert dsn_fingerprint("") == "(none)"
+    # Non-reversible: no fragment of the DSN survives in the fingerprint.
+    assert "stagingref" not in dsn_fingerprint(STAGING_DSN)
+    assert "stagingpw" not in dsn_fingerprint(STAGING_DSN)
 
 
 def test_staging_env_variable_names_match_the_documentation(monkeypatch):

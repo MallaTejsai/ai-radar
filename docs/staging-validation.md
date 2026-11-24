@@ -91,13 +91,21 @@ While `AI_RADAR_STAGING=1`, `Settings` clears:
 python -m ai_radar doctor --database-only
 ```
 
-prints either
+prints either a masked target —
 
 ```
-[PASS] staging target   separate endpoint from DATABASE_URL; production is never read
+[PASS] staging target  staging postgres.stagingref@aws-0-<region>.pooler.supabase.com:5432/postgres; production postgres.prodref@aws-0-<region>.pooler.supabase.com:5432/postgres; different endpoints, production never connected; fingerprint 3f9c1a7d2b6e4c08
 ```
 
-or a `[FAIL] staging target` and exits `2` **without opening a connection**.
+— or a `[FAIL] staging target` and exits `2` **without opening a connection**.
+
+The masked form shows host, port, user and database but **never the password**.
+The fingerprint is a truncated SHA-256 of the exact DSN string: it let you confirm
+that the shell variable is the URL you intended without printing it, and two
+different URLs never share one.
+
+The production URL is read only to compute the endpoint comparison in §3.2; no
+connection is ever opened with it, and no production state is read or written.
 
 ---
 
@@ -135,8 +143,11 @@ $env:AI_RADAR_STAGING_DATABASE_URL = "postgresql://postgres.<staging-ref>:<pw>@a
 
 # --- 1. pre-flight: refuses to continue if the target is production ----------
 python -m ai_radar doctor --database-only
-#   expect: [PASS] staging target ... [PASS] migrations  (or "schema not applied yet")
-#   exit 0, or exit 2 with [FAIL] staging target
+#   expect: [PASS] staging target  staging <masked>; production <masked>; ... fingerprint <16 hex>
+#           [PASS] database  connected and responding
+#           [PASS] migrations  0 applied     (an empty staging project)
+#   exit 0, or exit 2 with [FAIL] staging target (nothing connected)
+#   NOTE: doctor never migrates. Step 2 does that, and only after approval.
 
 # --- 2. schema on staging only ------------------------------------------------
 python -m ai_radar migrate
