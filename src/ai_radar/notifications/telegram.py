@@ -157,6 +157,51 @@ class TelegramClient:
             )
         return data.get("result") or {}
 
+    async def get_chat(self, chat_id: str | None = None) -> dict[str, Any]:
+        """Look up a chat **without sending anything**.
+
+        Used by ``ai-radar notify --check``: ``getChat`` is read-only, so a chat id
+        can be validated while the notification gate is still closed. A message is
+        never delivered by this method.
+        """
+        import json
+        from urllib.parse import quote
+
+        target = (chat_id or self._chat_id or "").strip()
+        if not target:
+            raise TelegramError("TELEGRAM_CHAT_ID is not configured", kind="not_configured")
+
+        url = f"{self._url('getChat')}?chat_id={quote(target, safe='')}"
+        try:
+            response = await self._client.get(url)
+        except FetchError as exc:
+            # SafeHttpClient raises on >=400, so a "chat not found" 400 arrives
+            # here rather than as a parsed body. It is permanent for this config.
+            if exc.status == 400:
+                kind = "bad_request"
+            elif exc.status in (401, 404):
+                kind = "unauthorized"
+            else:
+                kind = "unavailable"
+            raise TelegramError(f"getChat failed: {exc}", kind=kind) from exc
+        try:
+            data = json.loads(response.text)
+        except json.JSONDecodeError as exc:
+            raise TelegramError("getChat returned invalid JSON", kind="unavailable") from exc
+
+        if not data.get("ok"):
+            description = str(data.get("description") or "getChat failed")
+            if response.status == 400:
+                # "chat not found" / "bot was blocked" is a configuration error and
+                # will fail identically every time, so it is not retryable.
+                kind = "bad_request"
+            elif response.status in (401, 404):
+                kind = "unauthorized"
+            else:
+                kind = "unavailable"
+            raise TelegramError(description, kind=kind, status=response.status)
+        return data.get("result") or {}
+
     async def _respect_interval(self) -> None:
         now = asyncio.get_running_loop().time()
         wait = self._min_interval - (now - self._last_send)

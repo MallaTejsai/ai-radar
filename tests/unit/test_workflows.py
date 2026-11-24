@@ -117,6 +117,35 @@ def test_scheduled_workflows_cannot_cancel_a_run_in_progress():
         assert concurrency.get("cancel-in-progress") is False, name
 
 
+def test_scheduled_jobs_are_gated_behind_an_explicit_variable():
+    # Pushing the repository must not start the cadence by itself. Every
+    # schedule-driven workflow has to check for an opt-in repository variable,
+    # and the check must be "== true" so the absent-variable case is OFF.
+    for name in SCHEDULED:
+        gated = [
+            (job_name, job)
+            for job_name, job in _jobs(_load(name)).items()
+            if "SCHEDULES_ENABLED" in str(job.get("if") or "")
+        ]
+        assert gated, f"{name} has no deployment gate"
+        for job_name, job in gated:
+            condition = str(job["if"])
+            assert "github.event_name != 'schedule'" in condition, f"{name}:{job_name}"
+            assert "vars.SCHEDULES_ENABLED == 'true'" in condition, f"{name}:{job_name}"
+            # A negated comparison would default to ENABLED, which is the bug.
+            assert "!= 'false'" not in condition, f"{name}:{job_name}"
+
+
+def test_manual_dispatch_defaults_to_no_notifications():
+    for name in ("research.yml", "digest.yml"):
+        inputs = (_triggers(_load(name)).get("workflow_dispatch") or {}).get("inputs") or {}
+        dry_run = inputs.get("dry_run") or {}
+        assert dry_run.get("default") is True, (
+            f"{name}: a manual dispatch must default to dry_run=true so it cannot "
+            "notify anyone by accident"
+        )
+
+
 def test_no_scheduled_job_runs_the_destructive_suite():
     for name in SCHEDULED:
         text = (WORKFLOW_DIR / name).read_text(encoding="utf-8")

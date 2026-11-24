@@ -65,13 +65,32 @@ Gate G1: connection works from the PC.
 
 ## B. Telegram
 
+Do this in two steps. Step 1 proves the token and chat id **without sending
+anything**; step 2 is the single approved live message.
+
 ```powershell
-# after /newbot and messaging the bot
+# after /newbot, in a PRIVATE chat, message the bot once
 $env:TELEGRAM_BOT_TOKEN = "<token>"
-$env:TELEGRAM_CHAT_ID = "<chat-id>"
-python -m ai_radar notify --test
+python -m ai_radar notify --check     # token only: getMe, sends nothing
+# -> {"token": "PASS", "chat": "NOT_CONFIGURED"} and exit code 2
+
+# obtain the chat id (read-only Bot API call, no message sent)
+Invoke-RestMethod "https://api.telegram.org/bot$env:TELEGRAM_BOT_TOKEN/getUpdates" |
+  ConvertTo-Json -Depth 6      # result[0].message.chat.id
+
+$env:TELEGRAM_CHAT_ID = "<numeric-chat-id>"
+python -m ai_radar notify --check     # token AND chat: getMe + getChat
+# -> {"token": "PASS", "chat": {"status": "PASS", ...}} and exit code 0
 ```
 
+- [ ] `--check` prints `token: PASS`. If it prints `kind: unavailable`, the network
+      path to `api.telegram.org` is timing out — try a different network, or run
+      the same command inside a GitHub Actions manual dispatch. If it prints
+      `kind: unauthorized`, the token is wrong or revoked; issue a new one with
+      `/token` in BotFather. A timeout is **not** a token verdict.
+- [ ] `--check` prints `chat.status: PASS` with the expected chat type.
+- [ ] Only then, with explicit approval, `python -m ai_radar notify --test`
+      sends exactly one message.
 - [ ] The message arrives in a **private** chat.
 - [ ] JSON contains the bot username and a message id.
 
@@ -267,6 +286,9 @@ Gate G10: the monitor is independent of GitHub Actions.
 - [ ] Repository public (recommended for ₹0 Actions), or cadence reduced.
 - [ ] Secrets set (F), migrations done (G).
 - [ ] `tests` workflow green on `main`.
+- [ ] `SCHEDULES_ENABLED` is **unset** at push time (the deployment gate keeps
+      every scheduled job skipped), and every manual dispatch used `dry_run`.
+- [ ] Only now: `gh variable set SCHEDULES_ENABLED --body true`.
 - [ ] Scheduled runs observed for 3 consecutive slots.
 - [ ] Digest observed once at 22:35 IST.
 - [ ] `maintenance` observed once at 06:45 IST **without** a false stale alert.

@@ -9,9 +9,10 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Render the digest without sending it"
+        description: "Render the digest without sending it (default: safe)"
         type: boolean
-        default: false
+        # Safe by default: a manual dispatch must not notify anyone by accident.
+        default: true
 
 concurrency:
   group: ai-radar-digest
@@ -22,6 +23,8 @@ permissions:
 
 jobs:
   digest:
+    # DEPLOYMENT GATE - see research.yml. Requires vars.SCHEDULES_ENABLED=true.
+    if: ${{ github.event_name != 'schedule' || vars.SCHEDULES_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:

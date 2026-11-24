@@ -20,6 +20,8 @@ permissions:
 
 jobs:
   backup:
+    # DEPLOYMENT GATE - see research.yml. Requires vars.SCHEDULES_ENABLED=true.
+    if: ${{ github.event_name != 'schedule' || vars.SCHEDULES_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -57,7 +59,8 @@ jobs:
   # configured, because restoring into production is refused by design.
   restore-rehearsal:
     needs: backup
-    if: ${{ vars.RESTORE_REHEARSAL == 'enabled' }}
+    # Both gates apply: schedules must be enabled AND the rehearsal opted into.
+    if: ${{ (github.event_name != 'schedule' || vars.SCHEDULES_ENABLED == 'true') && vars.RESTORE_REHEARSAL == 'enabled' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

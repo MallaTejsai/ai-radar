@@ -173,6 +173,31 @@ A 22:00 digest would be built from an incomplete day.
 `ai-radar doctor` parses these cron expressions and fails when they drift from
 `config/settings.yaml`. Change the schedule in both places or not at all.
 
+### The deployment gate (schedules are OFF until you opt in)
+
+Every schedule-driven job starts with:
+
+```yaml
+if: ${{ github.event_name != 'schedule' || vars.SCHEDULES_ENABLED == 'true' }}
+```
+
+Consequences:
+
+- Pushing this repository **does not** start the hourly cadence, even though the
+  `schedule:` triggers are present.
+- Manual dispatch still works (it is not a schedule event), and `research` and
+  `digest` now default to `dry_run = true`, so an accidental click cannot notify
+  anyone. A real run requires setting the input to `false` explicitly.
+- Activation is one deliberate action:
+
+```powershell
+gh variable set SCHEDULES_ENABLED --body true    # turn the cadence on
+gh variable delete SCHEDULES_ENABLED             # turn it back off immediately
+```
+
+Turning it off does not delete data and does not stop a manual dispatch. Keep it
+unset until the first production sequence (§9) has passed.
+
 ## 9. First production sequence
 
 Run each step by hand once, in order. Do not enable "trust me" mode.
@@ -180,8 +205,18 @@ Run each step by hand once, in order. Do not enable "trust me" mode.
 | # | Action | Expected |
 |---|---|---|
 | 1 | `tests` workflow on `main` | tests green; migrations applied |
-| 2 | `research` with `dry_run` = true | run `completed`, rows in `discoveries`, **no** Telegram message |
-| 3 | `notify --test` equivalent: run `research` once without dry run on a quiet hour | zero to five alerts, delivery rows `SENT` |
+| 2 | `research` with `dry_run` = true (the default) | run `completed`, rows in `discoveries`, **no** Telegram message |
+| 3 | one real alert: dispatch `research` with `dry_run` = false on a quiet hour | zero to five alerts, delivery rows `SENT` |
+
+**Read this before step 2.** `--dry-run` suppresses *notifications only*. It still
+writes to production: `sources` (registry sync + checkpoints), `workflow_runs`,
+`discoveries`, `discovery_sources`, `analysis_results`, `pricing_history`,
+`analysis_cache`, `provider_usage` and `system_state`. Because the discoveries it
+stores are then "already known", **a later run will not alert on them**. So the
+first real alert (step 3) necessarily comes from discoveries collected *after* the
+dry run — do not expect the dry run's own rows to alert. See
+[FINAL_V1_ACCEPTANCE_REPORT.md](../FINAL_V1_ACCEPTANCE_REPORT.md) §3 for the exact
+write set.
 | 4 | `digest` with `dry_run` = true | rendered digest in the log, no message |
 | 5 | `digest` for real | one message at 22:35 IST |
 | 6 | `backup` | `backup_manifests.status = VALIDATED`; file visible in Drive |
@@ -198,8 +233,9 @@ This is the requirement that cannot be shortcut. It is **NOT VERIFIED** until it
 has been executed.
 
 1. Confirm all eight steps in §9 passed.
-2. Confirm Actions schedules are enabled (they are on by default for the default
-   branch).
+2. Confirm the cadence is actually enabled: `gh variable list` shows
+   `SCHEDULES_ENABLED = true`. Without it every scheduled job is skipped by the
+deployment gate, so the window would prove nothing.
 3. Shut the PC down completely — not sleep, not hibernate.
 4. Leave it off across at least three scheduled research slots and one digest.
 5. From the phone (see [setup-android.md](setup-android.md)) verify:

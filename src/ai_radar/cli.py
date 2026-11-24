@@ -293,12 +293,73 @@ async def cmd_migrate(config: AppConfig, args: argparse.Namespace) -> int:
 
 
 async def cmd_notify(config: AppConfig, args: argparse.Namespace) -> int:
+    settings = config.settings
+    if not settings.telegram_bot_token:
+        raise PreconditionError("TELEGRAM_BOT_TOKEN is not configured")
+
     async with build_context(config, need_db=False) as ctx:
-        if ctx.telegram is None:
-            raise PreconditionError("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not configured")
+        # Built here rather than taken from ctx: build_context only constructs a
+        # client when the token AND the chat id exist, but the token can be
+        # validated before a chat id has been obtained.
+        telegram = TelegramClient(
+            ctx.http,
+            settings.telegram_bot_token,
+            settings.telegram_chat_id,
+        )
+
+        if args.check:
+            # Read-only: getMe + getChat. No message is sent, so this is safe to run
+            # while the notification gate is closed.
+            report: dict[str, Any] = {"token": "UNKNOWN", "chat": "UNKNOWN"}
+            try:
+                me = await telegram.get_me()
+            except TelegramError as exc:
+                print(
+                    json.dumps(
+                        {"token": "FAIL", "kind": exc.kind, "detail": scrub(str(exc))},
+                        indent=2,
+                    )
+                )
+                return EXIT_FAILURE
+            report["token"] = "PASS"
+            report["bot"] = {"username": me.get("username"), "id": me.get("id")}
+
+            if not settings.telegram_chat_id:
+                report["chat"] = "NOT_CONFIGURED"
+                print(json.dumps(report, indent=2))
+                print(
+                    "\nToken is valid. The remaining gate is TELEGRAM_CHAT_ID: message "
+                    "the bot once, then read result[0].message.chat.id from "
+                    "https://api.telegram.org/bot<TOKEN>/getUpdates.",
+                    file=sys.stderr,
+                )
+                return EXIT_CONFIG
+
+            try:
+                chat = await telegram.get_chat()
+            except TelegramError as exc:
+                report["chat"] = {
+                    "status": "FAIL",
+                    "kind": exc.kind,
+                    "detail": scrub(str(exc)),
+                }
+                print(json.dumps(report, indent=2))
+                return EXIT_FAILURE
+            report["chat"] = {
+                "status": "PASS",
+                "id": chat.get("id"),
+                "type": chat.get("type"),
+                "title": chat.get("title") or chat.get("username"),
+            }
+            print(json.dumps(report, indent=2))
+            print("\nToken and chat id are valid. No message was sent.")
+            return EXIT_OK
+
         if args.test:
-            me = await ctx.telegram.get_me()
-            message_id = await ctx.telegram.send_message(
+            if not settings.telegram_chat_id:
+                raise PreconditionError("TELEGRAM_CHAT_ID is not configured")
+            me = await telegram.get_me()
+            message_id = await telegram.send_message(
                 "<b>AI Radar</b> test message.\n"
                 "If you can read this, the bot token and chat id are correct.\n"
                 "<i>Sent manually, not by a research run.</i>"
@@ -534,7 +595,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     research = sub.add_parser("research", help="run the full research pipeline")
     research.add_argument("--trigger", default="schedule")
-    research.add_argument("--dry-run", action="store_true", help="never send Telegram messages")
+    research.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "run the full pipeline but never send Telegram; note it still writes "
+            "discoveries and advances checkpoints"
+        ),
+    )
     research.set_defaults(func=cmd_research)
 
     collect = sub.add_parser("collect", help="collect sources only (diagnostic)")
@@ -580,7 +648,16 @@ def build_parser() -> argparse.ArgumentParser:
     sources.set_defaults(func=cmd_sources)
 
     notify = sub.add_parser("notify", help="Telegram helpers")
-    notify.add_argument("--test", action="store_true")
+    notify.add_argument(
+        "--check",
+        action="store_true",
+        help="validate the bot token and chat id read-only (getMe/getChat; sends nothing)",
+    )
+    notify.add_argument(
+        "--test",
+        action="store_true",
+        help="send one real test message (requires explicit approval)",
+    )
     notify.set_defaults(func=cmd_notify)
 
     return parser

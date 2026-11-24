@@ -8,9 +8,11 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Run without sending Telegram messages"
+        description: "Run without sending Telegram messages (default: safe)"
         type: boolean
-        default: false
+        # Safe by default: an accidental manual dispatch must not notify anyone.
+        # Set this to false deliberately to send real alerts.
+        default: true
 
 # Never cancel a run in progress: an interrupted run leaves the advisory lock and
 # a half-finished delivery queue. Overlap is prevented by the database lock instead.
@@ -23,6 +25,11 @@ permissions:
 
 jobs:
   research:
+    # DEPLOYMENT GATE. Scheduled runs are skipped until the owner explicitly sets
+    # the repository variable SCHEDULES_ENABLED=true. Pushing this repository
+    # therefore cannot start the hourly cadence by itself. Manual dispatch always
+    # runs (and defaults to dry_run=true).
+    if: ${{ github.event_name != 'schedule' || vars.SCHEDULES_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

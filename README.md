@@ -14,7 +14,7 @@ Read this before trusting anything else in the repo.
 | Area | State |
 |---|---|
 | Source code, migrations, workflows, tests | **Implemented** |
-| Unit + failure + end-to-end + workflow suites | **Tested locally** — 321 passed, 20 skipped (Python 3.12.10, 2026-11-24) |
+| Unit + failure + end-to-end + workflow suites | **Tested locally** — 326 passed, 20 skipped (Python 3.12.10, 2026-11-24) |
 | Collectors against real endpoints | **Tested against real services** (24/24 responded, 436 entries on 2026-11-24) |
 | PostgreSQL migrations + non-destructive verifier | **Executed against Supabase** (2026-11-24) — 3 migrations, 13 tables, 14/14 checks, 0 leftover rows |
 | Destructive PostgreSQL integration suite | **Blocked** — needs a disposable test database; 16 tests skipped |
@@ -85,7 +85,8 @@ the app authenticate with a placeholder.
 | `ai-radar migrate` | apply SQL migrations (checksum-guarded) |
 | `ai-radar doctor` | verify config and every live integration |
 | `ai-radar sources --validate` | check the registry contract |
-| `ai-radar notify --test` | one Telegram test message |
+| `ai-radar notify --check` | validate the bot token and chat id read-only (`getMe`/`getChat`; sends nothing) |
+| `ai-radar notify --test` | one Telegram test message (requires explicit approval) |
 | `ai-radar collect` | collect without persisting (diagnostics) |
 
 Exit codes: `0` success, `1` runtime failure, `2` configuration problem.
@@ -104,6 +105,7 @@ docs/                architecture, setup, deployment, security, recovery, cost
 
 ## Documentation
 
+- [**Final V1 acceptance report**](FINAL_V1_ACCEPTANCE_REPORT.md)
 - [Pre-deployment audit checklist](docs/pre_deployment_audit.md)
 - [Cloud integration checklist](docs/cloud_integration_checklist.md)
 - [Final pre-deployment audit](docs/FINAL_PRE_DEPLOYMENT_AUDIT.md)
