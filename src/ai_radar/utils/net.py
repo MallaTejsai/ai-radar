@@ -592,12 +592,33 @@ class SafeHttpClient:
         return int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
 
 
-async def fetch_json(client: SafeHttpClient, url: str, **kwargs: Any) -> Any:
-    """GET and decode JSON, raising :class:`FetchError` on a bad payload."""
+async def fetch_json_document(
+    client: SafeHttpClient, url: str, **kwargs: Any
+) -> tuple[Any, FetchResult]:
+    """GET and decode JSON, returning the payload **and** the raw result.
+
+    The result is returned so a collector can persist the ``ETag`` /
+    ``Last-Modified`` validators from the response; without them a conditional
+    request can never be made and every run pays for the full body.
+
+    A ``304 Not Modified`` is raised as ``kind="not_modified"`` rather than being
+    parsed as an empty body, which would otherwise look like invalid JSON and be
+    recorded as a source failure.
+    """
     import json
 
     result = await client.get(url, **kwargs)
+    if result.not_modified:
+        raise FetchError(
+            f"not modified: {_safe_url(url)}", status=304, kind="not_modified"
+        )
     try:
-        return json.loads(result.text)
+        return json.loads(result.text), result
     except json.JSONDecodeError as exc:
         raise FetchError(f"invalid JSON from {_safe_url(url)}: {exc.msg}", kind="invalid_json") from exc
+
+
+async def fetch_json(client: SafeHttpClient, url: str, **kwargs: Any) -> Any:
+    """GET and decode JSON, raising :class:`FetchError` on a bad payload."""
+    payload, _ = await fetch_json_document(client, url, **kwargs)
+    return payload

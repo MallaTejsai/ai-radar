@@ -136,6 +136,11 @@ permissions.
 | Variable | Value | Effect |
 |---|---|---|
 | `RESTORE_REHEARSAL` | `enabled` | runs the restore drill after each weekly backup |
+| `FREEAI_MODEL` | e.g. `qwen7b` | optional; leave unset to use the adapter default |
+
+`FREEAI_API_KEY` must be set for the preferred provider to be used at all:
+`research.yml` passes it explicitly. If it is absent, the router starts at Gemini
+and free.ai is never constructed.
 
 Adding secrets with the CLI avoids the clipboard:
 
@@ -143,6 +148,7 @@ Adding secrets with the CLI avoids the clipboard:
 gh secret set DATABASE_URL
 gh secret set TELEGRAM_BOT_TOKEN
 gh secret set TELEGRAM_CHAT_ID
+gh secret set FREEAI_API_KEY
 gh secret set GEMINI_API_KEY
 gh secret set GROQ_API_KEY
 gh secret set HEALTHCHECKS_PING_URL

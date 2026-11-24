@@ -129,6 +129,7 @@ Gate G4: upload **and** verification download succeeded; a real restore is step 
 gh secret set DATABASE_URL
 gh secret set TELEGRAM_BOT_TOKEN
 gh secret set TELEGRAM_CHAT_ID
+gh secret set FREEAI_API_KEY
 gh secret set GEMINI_API_KEY
 gh secret set GROQ_API_KEY
 gh secret set HEALTHCHECKS_PING_URL

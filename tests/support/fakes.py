@@ -326,6 +326,13 @@ class FakeRepository:
     async def quota_used_today(self, provider):
         return sum(1 for call in self.provider_calls if call["provider"] == provider)
 
+    async def provider_tokens_last_24h(self, provider):
+        return sum(
+            int(call.get("prompt_tokens") or 0) + int(call.get("completion_tokens") or 0)
+            for call in self.provider_calls
+            if call["provider"] == provider
+        )
+
     # ----------------------------------------------------------------- overview
     async def overview(self):
         if self.fail_on_overview:

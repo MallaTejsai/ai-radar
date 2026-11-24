@@ -25,17 +25,33 @@ PRIORITY_ICON = {"5/5": "🔥", "4/5": "⭐", "3/5": "📋", "2/5": "📄", "1/5
 PRICING_LABEL = {
     "FREE": "Free",
     "FREE_TIER": "Free tier",
-    "OPEN_SOURCE": "Open source / open weights",
+    #: Only set when a licence or an explicit open-source claim was found. Open
+    #: weights without a licence classify as UNVERIFIED, so this label must not
+    #: imply that open weights are open source.
+    "OPEN_SOURCE": "Open source",
     "PAID": "Paid",
     "UNVERIFIED": "Unverified",
 }
 
 
 def esc(value: Any) -> str:
-    """Escape a value for Telegram HTML parse mode."""
+    """Escape a value for Telegram HTML text nodes."""
     if value is None:
         return ""
     return escape(str(value), quote=False)
+
+
+def esc_attr(value: Any) -> str:
+    """Escape a value for an HTML attribute (``href="..."``).
+
+    A text-node escape deliberately leaves ``"`` alone, which would terminate the
+    attribute early if a URL contained one. Telegram then rejects the whole
+    message with ``bad_request``, which is permanent for that item, so attribute
+    values get the quote-aware escape.
+    """
+    if value is None:
+        return ""
+    return escape(str(value), quote=True)
 
 
 def _iso_date(value: Any) -> str:
@@ -121,7 +137,7 @@ def build_alert_message(
     url = str(row.get("url") or "").strip()
     source_name = str(row.get("source_name") or row.get("source_id") or "source")
     if url.startswith(("http://", "https://")):
-        lines.append(f'<b>Evidence</b> <a href="{esc(url)}">{esc(source_name)}</a>')
+        lines.append(f'<b>Evidence</b> <a href="{esc_attr(url)}">{esc(source_name)}</a>')
     else:
         lines.append(f"<b>Evidence</b> {esc(source_name)}")
 

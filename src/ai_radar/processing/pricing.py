@@ -141,7 +141,9 @@ def describe(assessment: PricingAssessment) -> str:
     label = {
         PricingStatus.FREE: "Free",
         PricingStatus.FREE_TIER: "Free tier",
-        PricingStatus.OPEN_SOURCE: "Open source / open weights",
+        # Only assigned when a licence or explicit open-source claim exists; open
+        # weights alone stay UNVERIFIED (see classify_pricing step 3).
+        PricingStatus.OPEN_SOURCE: "Open source",
         PricingStatus.PAID: "Paid",
         PricingStatus.UNVERIFIED: "Pricing unverified",
     }[assessment.status]

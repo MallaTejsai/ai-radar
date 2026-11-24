@@ -152,6 +152,35 @@ def test_github_parse_raises_on_api_error_envelope():
         parse_releases({"message": "API rate limit exceeded"}, github_spec())
 
 
+async def test_github_collector_falls_back_when_the_token_is_rejected():
+    # A present-but-invalid token previously disabled all five release sources
+    # with HTTP 401, even though public releases are readable anonymously.
+    def handler(request: httpx.Request):
+        if request.headers.get("authorization"):
+            return httpx.Response(401, json={"message": "Bad credentials"})
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "tag_name": "v3.0.0",
+                    "html_url": "https://github.com/acme/tool/releases/tag/v3.0.0",
+                    "published_at": "2026-11-21T10:00:00Z",
+                }
+            ],
+        )
+
+    client = mock_client(handler)
+    try:
+        result = await collect_github_releases(
+            github_spec(), SourceState(source_id="test_github"), client, token="ghp_bogus"
+        )
+    finally:
+        await client.aclose()
+    assert result.ok
+    assert [entry.external_id for entry in result.entries] == ["acme/tool@v3.0.0"]
+    assert "rejected" in result.note
+
+
 async def test_github_collector_hints_at_rate_limits():
     client = mock_client(lambda request: httpx.Response(403, json={"message": "rate limited"}))
     try:
@@ -205,6 +234,59 @@ async def test_huggingface_collector_reports_filtered_count():
     assert result.ok
     assert result.entries == []
     assert "substance gate" in result.note
+
+
+async def test_github_collector_preserves_validators_and_reports_304():
+    # First response carries an ETag which must be persisted, otherwise the next
+    # run cannot make a conditional request.
+    client = mock_client(
+        lambda request: httpx.Response(
+            200,
+            json=[
+                {
+                    "tag_name": "v2.0.0",
+                    "html_url": "https://github.com/acme/tool/releases/tag/v2.0.0",
+                    "published_at": "2026-11-20T10:00:00Z",
+                }
+            ],
+            headers={"ETag": '"gh-etag"', "Last-Modified": "Wed, 19 Nov 2026 10:00:00 GMT"},
+        )
+    )
+    try:
+        result = await collect_github_releases(
+            github_spec(), SourceState(source_id="test_github"), client
+        )
+    finally:
+        await client.aclose()
+    assert result.ok
+    assert result.etag == '"gh-etag"'
+    assert result.last_modified == "Wed, 19 Nov 2026 10:00:00 GMT"
+
+    conditional = mock_client(lambda request: httpx.Response(304))
+    try:
+        cached = await collect_github_releases(
+            github_spec(), SourceState(source_id="test_github", etag='"gh-etag"'), conditional
+        )
+    finally:
+        await conditional.aclose()
+    # A 304 must be "unchanged", never an invalid-JSON source failure.
+    assert cached.ok
+    assert cached.not_modified is True
+    assert cached.http_status == 304
+    assert cached.etag == '"gh-etag"'
+
+
+async def test_huggingface_collector_treats_304_as_unchanged():
+    client = mock_client(lambda request: httpx.Response(304))
+    try:
+        result = await collect_huggingface_models(
+            hf_spec(), SourceState(source_id="test_hf", etag='"hf"'), client
+        )
+    finally:
+        await client.aclose()
+    assert result.ok
+    assert result.not_modified is True
+    assert result.etag == '"hf"'
 
 
 async def test_collect_source_isolates_unexpected_exceptions():

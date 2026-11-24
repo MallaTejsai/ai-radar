@@ -531,3 +531,81 @@ still **unexecuted**. Production readiness is not claimed and must not be claime
 until §14 passes. If the first live `migrate`, provider call, alert or restore
 fails, return to `pre_deployment_audit.md` for the matching failure and recovery
 procedure rather than changing code blindly.
+
+---
+
+## Addendum — 2026-11-24 (post-audit fixes and fresh evidence)
+
+This section supersedes the test counts and open integrations above. It records
+what was re-executed after the audit, and three defects found by executing rather
+than reading.
+
+### A1. Fresh verification evidence
+
+| Check | Command | Result |
+|---|---|---|
+| Full offline suite (Python 3.12.10, clean venv from `requirements.lock`) | `python -m pytest tests -o addopts="" -q` | **321 passed, 20 skipped, 3.47 s** |
+| Byte compilation | `python -m compileall -q src` | exit 0 |
+| Source registry | `ai-radar sources --validate` | 24 sources, 7 categories, `problems: []` |
+| Config + DB + migrations + cron drift | `ai-radar doctor --database-only` | 5/5 PASS; 3 migrations applied |
+| Database schema and write paths | `python scripts/verify_database.py` | **14/14 PASS**, 13 tables, row counts/constraints/FKs correct, 0 leftover rows |
+| Live collection, all sources | `ai-radar collect` | **24/24 sources, 436 entries** |
+| Secret scan over `git ls-files` | pattern scan (token/API-key/PEM/DSN shapes) | 5 hits, all synthetic test fixtures (`FakeTokenForRedactionTestOnly`, `AIzaSyAAAA…`); `.env` untracked |
+
+### A2. Defects found and fixed in this pass
+
+1. **Placeholders were used as credentials (production-impacting).**
+   `.env.example` promises that its `<…>` values are not credentials, but
+   `Settings` loaded them verbatim. Copying the file to `.env` made the GitHub
+   collector send `Authorization: Bearer <github-read-only-pat>`, so **all five
+   GitHub release sources returned HTTP 401** (observed live: 19/24 sources). A
+   placeholder bot token or provider key would likewise turn a clear
+   "not configured" into a misleading auth error.
+   *Fix:* `settings.looks_like_placeholder()` blanks documented placeholder shapes
+   for every credential field. *Evidence:* live collection went from 19/24 to
+   **24/24** after the fix. *Tests:* `tests/unit/test_settings_placeholders.py`.
+
+2. **`FREEAI_API_KEY` was never passed to any workflow (deployment-blocking).**
+   The key is documented as required in `deployment.md`, but `research.yml` did
+   not set it. Because the router only constructs a provider when its key exists,
+   the **preferred provider would silently never run in production** and every
+   analysis would start at Gemini.
+   *Fix:* `research.yml` now passes `FREEAI_API_KEY` and the optional
+   `FREEAI_MODEL` variable; docs and the checklist name the secret.
+   *Tests:* `tests/unit/test_workflows.py` asserts every provider secret is wired.
+
+3. **A stored ETag would have been reported as a source failure.** For the JSON
+   collectors, a `304 Not Modified` produced an empty body that `fetch_json`
+   parsed as invalid JSON, and the GitHub/Hugging Face collectors never persisted
+   the validators in the first place — so conditional requests could never work
+   even though the registry claims ETag support.
+   *Fix:* `fetch_json_document()` returns the payload plus the response, raises
+   `kind="not_modified"`, and both collectors now persist `ETag`/`Last-Modified`
+   and treat `304` as "unchanged". *Tests:* two new collector tests.
+
+Also fixed: `"` in a URL was not escaped inside `href="…"` (Telegram rejects the
+whole message permanently with `bad_request`); the user-facing label conflated
+open weights with open source, contradicting the pricing policy; free.ai was
+missing from the maintenance quota report; `pytest`/`pytest-asyncio` were
+unpinned in CI.
+
+### A3. Telegram — still open
+
+A read-only `getMe` was attempted once: it **timed out after 20 s**, with the bot
+token correctly redacted in the error. DNS and TCP 443 to `api.telegram.org`
+answered in 0.18 s, so this is an HTTP-layer timeout from this PC, not a blocked
+network and not a token verdict. `TELEGRAM_CHAT_ID` is not configured, so no
+message was or could be sent. **Telegram authentication: UNVERIFIED.**
+
+### A4. Remaining gates (unchanged, all owner-side)
+
+| Gate | Status | Blocking cause |
+|---|---|---|
+| Telegram authentication + one approved delivery | BLOCKED | no chat id; `getMe` timeout; approval required to send |
+| Gemini / Groq live contracts | NOT TESTED | no keys |
+| Drive backup, checksum and restore rehearsal | BLOCKED | no OAuth grant; no disposable database |
+| Destructive PostgreSQL suite (16 tests) | BLOCKED | needs a disposable database |
+| Cloud deployment and schedules | BLOCKED | no Git remote and no `gh` CLI on this PC |
+| PC-independence acceptance | NOT VERIFIED | requires a real cloud run with the PC off |
+
+`PC_INDEPENDENCE_STATUS = NOT_VERIFIED`

@@ -12,7 +12,13 @@ from datetime import date
 from typing import Any, Mapping, Sequence
 
 from ..models.backup import DigestContent
-from ..notifications.format import PRIORITY_ICON, PRICING_LABEL, build_digest_header, esc
+from ..notifications.format import (
+    PRIORITY_ICON,
+    PRICING_LABEL,
+    build_digest_header,
+    esc,
+    esc_attr,
+)
 from ..utils.text import truncate
 from ..utils.timeutil import today_ist, to_ist, utcnow
 
@@ -28,7 +34,7 @@ def _link(row: Mapping[str, Any]) -> str:
     if not url.startswith(("http://", "https://")):
         return ""
     label = str(row.get("source_name") or "source")
-    return f'<a href="{esc(url)}">{esc(truncate(label, 28))}</a>'
+    return f'<a href="{esc_attr(url)}">{esc(truncate(label, 28))}</a>'
 
 
 def _item(row: Mapping[str, Any], index: int | None = None) -> str:
@@ -108,7 +114,7 @@ class DigestBuilder:
             add(f"<b>Recommendation</b>\n{esc(recommendation)}")
 
         links = [
-            f'• <a href="{esc(row.get("url"))}">{esc(truncate(_title(row), 60))}</a>'
+            f'• <a href="{esc_attr(row.get("url"))}">{esc(truncate(_title(row), 60))}</a>'
             for row in top[:5]
             if str(row.get("url") or "").startswith(("http://", "https://"))
         ]

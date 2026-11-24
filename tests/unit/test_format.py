@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from ai_radar.notifications.format import build_alert_message, esc
+from ai_radar.notifications.format import build_alert_message, esc, esc_attr
 
 
 def row(**overrides) -> dict:
@@ -104,3 +104,19 @@ def test_only_http_urls_become_links():
     message = build_alert_message(row(url="javascript:alert(1)"))
     assert "javascript:" not in message
     assert "<a href" not in message
+
+
+def test_attribute_escape_quotes_urls_inside_href():
+    # A text-node escape leaves `"` intact, which would close the attribute early
+    # and make Telegram reject the whole message permanently for that item.
+    quote_url = 'https://example.com/a"b?x=1&y=2'
+    message = build_alert_message(row(url=quote_url))
+    assert 'href="https://example.com/a&quot;b?x=1&amp;y=2"' in message
+    assert '" a' not in message
+
+
+def test_open_weights_are_not_labelled_open_source():
+    assert esc_attr('/a"b') == "/a&quot;b"
+    message = build_alert_message(row(pricing_status="OPEN_SOURCE"))
+    assert "Open source" in message
+    assert "open weights" not in message.lower()

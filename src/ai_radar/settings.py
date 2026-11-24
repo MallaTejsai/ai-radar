@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -39,6 +40,25 @@ def resolve_paths(config_dir: str | Path | None = None) -> Paths:
     cfg = Path(config_dir or os.environ.get("AI_RADAR_CONFIG_DIR") or root / "config").resolve()
     artifacts = Path(os.environ.get("AI_RADAR_ARTIFACTS_DIR") or root / "artifacts").resolve()
     return Paths(root=root, config_dir=cfg, artifacts_dir=artifacts)
+
+
+#: Placeholder shapes used by ``.env.example``. They must never be treated as
+#: credentials: a bogus Bearer token makes GitHub answer 401 for every release
+#: source, and a bogus bot token turns "not configured" into an auth error.
+_PLACEHOLDER_RE = re.compile(
+    r"^\s*<[^>]*>\s*$"  # <bot-token-from-botfather>
+    r"|YOUR[-_]"  # YOUR-DB-PASSWORD
+    r"|PROJECT-REF"  # postgres.project-ref
+    r"|00000000-0000-0000-0000-000000000000",  # healthchecks example UUID
+    re.IGNORECASE,
+)
+
+
+def looks_like_placeholder(value: str) -> bool:
+    """Whether a configured value is a documented example rather than a secret."""
+    if not value:
+        return False
+    return bool(_PLACEHOLDER_RE.search(value.strip()))
 
 
 class Settings(BaseSettings):
@@ -96,6 +116,36 @@ class Settings(BaseSettings):
     stale_after_minutes: int = Field(default=150, ge=30, le=1440)
     run_lock_timeout_seconds: int = Field(default=20, ge=1, le=300)
     dry_run: bool = False
+
+    @model_validator(mode="after")
+    def _drop_placeholder_credentials(self) -> "Settings":
+        """Treat copied ``.env.example`` values as "not configured".
+
+        ``.env.example`` documents itself as containing placeholders that the
+        system ignores. Copying it to ``.env`` must therefore not make the app
+        send ``Authorization: Bearer <github-read-only-pat>`` to GitHub: doing so
+        returns 401 for all five release sources and looks like an outage rather
+        than a configuration gap.
+        """
+        for name in (
+            "database_url",
+            "telegram_bot_token",
+            "telegram_chat_id",
+            "freeai_api_key",
+            "gemini_api_key",
+            "groq_api_key",
+            "github_token",
+            "healthchecks_ping_url",
+            "google_oauth_client_id",
+            "google_oauth_client_secret",
+            "google_oauth_refresh_token",
+            "google_drive_folder_id",
+            "restore_database_url",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, str) and looks_like_placeholder(value):
+                setattr(self, name, "")
+        return self
 
     def missing_for(self, feature: Literal["research", "notify", "backup", "heartbeat", "ai"]) -> list[str]:
         """Return the environment variables a feature still needs."""

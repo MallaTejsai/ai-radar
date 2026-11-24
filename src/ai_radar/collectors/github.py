@@ -13,8 +13,11 @@ from urllib.parse import urlsplit
 
 from ..models.discovery import RawEntry
 from ..models.source import SourceSpec, SourceState
-from ..utils.net import FetchError, SafeHttpClient, fetch_json
+from ..utils.logging import get_logger
+from ..utils.net import FetchError, SafeHttpClient, fetch_json_document
 from .base import CollectResult
+
+logger = get_logger(__name__)
 
 _REPO_RE = re.compile(r"/repos/([^/]+)/([^/]+)/releases")
 
@@ -84,7 +87,7 @@ async def collect_github_releases(
         headers["Authorization"] = f"Bearer {token}"
 
     try:
-        payload = await fetch_json(
+        payload, response = await fetch_json_document(
             client,
             spec.url,
             headers=headers,
@@ -92,6 +95,53 @@ async def collect_github_releases(
             last_modified=state.last_modified,
         )
     except FetchError as exc:
+        if exc.status == 401 and token:
+            # A present-but-invalid token must not silently disable collection for
+            # every repository: public releases are readable anonymously. Say so
+            # loudly, then fall back to an unauthenticated request (60 req/h).
+            logger.warning(
+                "github_token_rejected",
+                source_id=spec.id,
+                note="retrying anonymously; check GITHUB_TOKEN",
+            )
+            try:
+                payload, response = await fetch_json_document(
+                    client,
+                    spec.url,
+                    headers={k: v for k, v in headers.items() if k != "Authorization"},
+                    etag=state.etag,
+                    last_modified=state.last_modified,
+                )
+            except FetchError as retry_exc:
+                return CollectResult(
+                    source_id=spec.id,
+                    error=f"{retry_exc.kind}: {retry_exc}",
+                    http_status=retry_exc.status,
+                )
+            try:
+                entries = parse_releases(payload, spec)
+            except ValueError as parse_exc:
+                return CollectResult(
+                    source_id=spec.id, error=str(parse_exc), http_status=response.status
+                )
+            return CollectResult(
+                source_id=spec.id,
+                entries=entries,
+                note="GITHUB_TOKEN was rejected; collected anonymously",
+                etag=response.etag,
+                last_modified=response.last_modified,
+                http_status=response.status,
+            )
+        if exc.kind == "not_modified":
+            # The feed is unchanged: keep the validators so the next run is cheap
+            # too, and let the checkpoint advance without re-processing anything.
+            return CollectResult(
+                source_id=spec.id,
+                not_modified=True,
+                etag=state.etag,
+                last_modified=state.last_modified,
+                http_status=304,
+            )
         hint = ""
         if exc.status in (403, 429):
             hint = " (GitHub rate limit - set GITHUB_TOKEN to raise 60/hr to 5000/hr)"
@@ -113,4 +163,10 @@ async def collect_github_releases(
             http_status=200,
         )
 
-    return CollectResult(source_id=spec.id, entries=entries, http_status=200)
+    return CollectResult(
+        source_id=spec.id,
+        entries=entries,
+        etag=response.etag,
+        last_modified=response.last_modified,
+        http_status=200,
+    )

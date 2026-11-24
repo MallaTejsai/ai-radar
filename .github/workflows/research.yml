@@ -31,6 +31,11 @@ jobs:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      # Preferred provider. Without this line free.ai is never constructed and the
+      # router silently starts at Gemini, so the primary provider must be wired in
+      # explicitly. FREEAI_MODEL is optional (the adapter defaults to qwen7b).
+      FREEAI_API_KEY: ${{ secrets.FREEAI_API_KEY }}
+      FREEAI_MODEL: ${{ vars.FREEAI_MODEL }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}

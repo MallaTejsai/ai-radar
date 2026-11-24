@@ -40,10 +40,14 @@ class MaintenanceService:
             pruned["provider_usage"] = await self._repo.prune_provider_usage()
 
         provider_health = await self._repo.provider_health(hours=24)
+        # free.ai is budget-capped by tokens, not by request count, so it needs
+        # both figures to be actionable: calls today and the rolling 24 h spend
+        # the adapter enforces.
         quota = {
             provider: await self._repo.quota_used_today(provider)
-            for provider in ("gemini", "groq")
+            for provider in ("freeai", "gemini", "groq")
         }
+        freeai_tokens = await self._repo.provider_tokens_last_24h("freeai")
         delivery_counts = await self._repo.delivery_counts()
         overview = check["overview"]
 
@@ -54,6 +58,7 @@ class MaintenanceService:
             "pruned": pruned,
             "provider_health": provider_health,
             "quota_today": quota,
+            "freeai_tokens_24h": freeai_tokens,
             "deliveries": delivery_counts,
             "overview": {
                 key: (value.isoformat() if hasattr(value, "isoformat") else value)

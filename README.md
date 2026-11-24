@@ -14,12 +14,15 @@ Read this before trusting anything else in the repo.
 | Area | State |
 |---|---|
 | Source code, migrations, workflows, tests | **Implemented** |
-| Unit + failure + end-to-end suites | **Tested locally** — 295 passed, 20 skipped |
-| Collectors against real endpoints | **Tested against real services** (24/24 responded, 436 entries on 2026-11-23) |
-| PostgreSQL migrations + non-destructive verifier | **Executed against Supabase** (2026-11-24) — 3 migrations, 13 tables, 0 leftover rows |
+| Unit + failure + end-to-end + workflow suites | **Tested locally** — 321 passed, 20 skipped (Python 3.12.10, 2026-11-24) |
+| Collectors against real endpoints | **Tested against real services** (24/24 responded, 436 entries on 2026-11-24) |
+| PostgreSQL migrations + non-destructive verifier | **Executed against Supabase** (2026-11-24) — 3 migrations, 13 tables, 14/14 checks, 0 leftover rows |
 | Destructive PostgreSQL integration suite | **Blocked** — needs a disposable test database; 16 tests skipped |
-| free.ai / Gemini / Groq / Telegram / Drive live contracts | **Not executed here** — no credentials; skipped |
-| Cloud deployment | **Not deployed** — needs the owner's accounts and secrets |
+| free.ai live contract | **PASSED** — one authenticated call, HTTP 200, validated payload, 571 tokens |
+| Gemini / Groq live contracts | **Not configured** — no keys; skipped |
+| Telegram | **PARTIAL** — token present; `getMe` timed out from this PC, so authentication is UNVERIFIED; no chat id configured, so nothing was sent |
+| Google Drive backup / restore | **Not configured** — no OAuth grant; skipped |
+| Cloud deployment | **Not deployed** — no Git remote and no `gh` CLI on this PC; needs the owner's account |
 | PC-independence acceptance test | **NOT VERIFIED** — cannot be claimed until run with the PC off |
 
 The full evidence table is in [`docs/final-report.md`](docs/final-report.md).
@@ -64,6 +67,10 @@ ai-radar collect --source openai_news   # inspect one source without persisting
 
 `python -m pytest tests` runs the offline suite. `-m postgres` and `-m live` need a
 database and real credentials respectively.
+
+A documented placeholder such as `<github-read-only-pat>` is treated as **not
+configured**, never as a credential: copying `.env.example` to `.env` cannot make
+the app authenticate with a placeholder.
 
 ## Commands
 

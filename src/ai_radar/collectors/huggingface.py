@@ -10,7 +10,7 @@ from typing import Any
 
 from ..models.discovery import RawEntry
 from ..models.source import SourceSpec, SourceState
-from ..utils.net import FetchError, SafeHttpClient, fetch_json
+from ..utils.net import FetchError, SafeHttpClient, fetch_json_document
 from .base import CollectResult
 
 _NEW_REPO_WINDOW_NOTE = "listed by the Hub API as a newly created repository"
@@ -80,7 +80,7 @@ async def collect_huggingface_models(
     spec: SourceSpec, state: SourceState, client: SafeHttpClient
 ) -> CollectResult:
     try:
-        payload = await fetch_json(
+        payload, response = await fetch_json_document(
             client,
             spec.url,
             headers={"Accept": "application/json"},
@@ -88,6 +88,14 @@ async def collect_huggingface_models(
             last_modified=state.last_modified,
         )
     except FetchError as exc:
+        if exc.kind == "not_modified":
+            return CollectResult(
+                source_id=spec.id,
+                not_modified=True,
+                etag=state.etag,
+                last_modified=state.last_modified,
+                http_status=304,
+            )
         return CollectResult(
             source_id=spec.id,
             error=f"{exc.kind}: {exc}",
@@ -113,5 +121,10 @@ async def collect_huggingface_models(
         )
 
     return CollectResult(
-        source_id=spec.id, entries=entries, note=note, http_status=200
+        source_id=spec.id,
+        entries=entries,
+        note=note,
+        etag=response.etag,
+        last_modified=response.last_modified,
+        http_status=200,
     )
