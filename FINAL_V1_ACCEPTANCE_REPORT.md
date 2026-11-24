@@ -264,8 +264,10 @@ a failure. Analyses already in `analysis_cache` cost no provider calls.
 
 ### 3A.6 Executed on 2026-11-24 — staging is live
 
-Staging project `rderzgasqslhzirxbgec` (`ap-southeast-2`) was created, migrated and
-run twice. Production `wgbuqjegdtowbkadjkft` (`ap-northeast-1`) was never connected.
+Staging project `<staging-ref>` (`ap-southeast-2`) was created, migrated and run
+three times. Production `<production-ref>` (`ap-northeast-1`) was never written to.
+Project refs are deliberately not recorded here; they belong in the operator's
+password manager, not in the repository.
 
 | Step | Result |
 |---|---|
@@ -672,19 +674,40 @@ F1–F4 are green.
 
 Exactly one external operation is queued:
 
-> **A third staging `research` run** against `rderzgasqslhzirxbgec`, to prove the
-> free.ai path that the first two runs proved broken (≤2 free.ai calls, no
-> Telegram, no Gemini, no Groq, no Drive, no production writes).
+> **Nothing is queued for me to run.** The next action requires a decision from you
+> (free.ai 429, Telegram chat id, GitHub remote) — see §3A.8.
 
-The staging project, schema and two completed runs exist (§3A.6). The budget-lookup
-defect is fixed and covered by a test, but the fix has not been exercised against
-the real API from inside the pipeline.
+### 3A.8 Third staging run (2026-11-24) — free.ai reachable, upstream 429
 
-Expected on success: `ai_provider_counts` containing `freeai` (1–2 calls) with
-`ai_errors: 0`, and a non-zero billed token count in `provider_usage`.
+The budget-lookup fix worked: no `TypeError`, and free.ai was actually called from
+the pipeline for the first time. It returned **HTTP 429** twice, so the provider was
+disabled for the run again and all 40 analyses fell back to deterministic.
 
-Approve and I will execute it and report the run JSON and the provider rows.
-Approve nothing and nothing else happens.
+| Field | Run 3 `…054120Z-465f55` |
+|---|---|
+| status / sources | completed / 24 attempted, 0 failed |
+| entries_collected → after_dedup | 205 → 86 |
+| qualified / persisted_new | 40 / 40 |
+| alerts_sent | 0 |
+| ai_provider_counts | `deterministic: 40` |
+| ai_errors | **2** (`rate_limit`) |
+
+`provider_usage` (staging, all runs): `deterministic` 120 rows, `freeai` **6 rows,
+all `ok=false`** — 4 `unavailable` (the TypeError defect, runs 1–2) and 2
+`rate_limit` (run 3, latencies 15.8 s and 21.6 s). **Zero tokens billed**; the
+25 000-token rolling budget is untouched.
+
+Conclusion: the plumbing is correct and the provider is reachable, but the upstream
+refuses the request. Valid `AnalysisPayload` was therefore **not** obtained —
+Phase 2 acceptance is **NOT MET**.
+
+**Likely causes to check (operator):** free.ai per-minute or per-day limit reached
+for this key; the free pool being throttled at that time; or a `Retry-After` the
+client honours and then gives up on. The earlier successful call (571 tokens) was
+made by `scripts/verify_freeai.py` hours earlier, so the key itself is valid.
+
+**Not attempted:** further free.ai calls in this run (the 2-call cap was reached),
+any retry loop, or any Gemini/Groq fallback.
 
 ---
 
