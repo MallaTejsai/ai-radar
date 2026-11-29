@@ -87,6 +87,7 @@ def test_research_workflow_supplies_the_provider_secrets():
         "FREEAI_API_KEY",
         "GEMINI_API_KEY",
         "GROQ_API_KEY",
+        "XAI_API_KEY",
         "SARVAM_API_KEY",
         "HEALTHCHECKS_PING_URL",
         "GITHUB_TOKEN",

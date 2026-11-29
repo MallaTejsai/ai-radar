@@ -49,6 +49,11 @@ jobs:
       # live catalogue (recommended); set the repository variable to pin one.
       GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
       GROQ_MODEL: ${{ vars.GROQ_MODEL }}
+      # xAI Grok (OpenAI-compatible, PAID). The router only builds the adapter when
+      # the key is present, so without this line Grok was documented, read by the
+      # settings and never reachable in CI.
+      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+      XAI_MODEL: ${{ vars.XAI_MODEL }}
       # Analysis cap. This environment variable is the effective limit, capped
       # further by limits.max_analyses_per_run in config/settings.yaml (the
       # pipeline uses the stricter of the two). Default 40, unchanged.
