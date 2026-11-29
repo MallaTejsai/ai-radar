@@ -136,7 +136,7 @@ async def test_router_uses_the_first_working_provider(config):
     assert failing.calls == 1 and working.calls == 1
 
 
-async def test_a_rate_limited_provider_is_not_retried_in_the_same_run(config):
+async def test_a_rate_limited_provider_is_not_retried_during_its_cooldown(config):
     repo = FakeRepository()
     client = mock_client(lambda request: pytest.fail("no HTTP expected"))
     failing = _FailingProvider("rate_limit")
@@ -154,7 +154,7 @@ async def test_a_rate_limited_provider_is_not_retried_in_the_same_run(config):
         await engine.analyze(make_entry(url="https://example.com/b"), "Test")
     finally:
         await client.aclose()
-    assert failing.calls == 1  # disabled after the first 429
+    assert failing.calls == 1  # inside the cooldown; recovers only after it expires
     assert engine.stats.disabled[Provider.GEMINI.value] == "rate_limit"
 
 

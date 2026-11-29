@@ -1,15 +1,24 @@
-"""Provider routing: Gemini -> Groq -> deterministic, with cache and accounting.
+"""Provider routing: free.ai -> Gemini -> Groq -> Grok -> Sarvam -> deterministic.
 
 Behaviour that matters operationally:
 
 * A provider is tried at most once per discovery. Repeatedly hammering a 429 is
   how a free tier becomes useless for the rest of the day.
-* After an ``auth`` or ``rate_limit`` failure a provider is disabled for the rest
-  of the run (in-process circuit breaker); after two ``unavailable`` failures it
-  is skipped too. The reason is attached to every analysis it was skipped for.
-* Deterministic analysis is always available, so the pipeline cannot be blocked by
-  an AI outage - it degrades and says so.
-* Every attempt is reported to the metrics sink, including failures.
+* Permanent problems (``auth``, ``not_configured``, exhausted ``quota``) disable
+  a provider for the rest of the run.
+* Temporary problems use a **cooldown**, not a permanent disable. A ``429``
+  honours ``retry_after``; repeated ``unavailable`` failures open a short,
+  doubling cooldown. A provider becomes eligible again when its cooldown
+  expires, so a single blip no longer costs the remainder of the run.
+* All breaker state is mutated under one ``asyncio.Lock`` because analyses run
+  concurrently (``ai_concurrency``). A cooldown is only ever extended by
+  ``max()``, so a late failure from an in-flight request can never shorten (or
+  race away) a cooldown another coroutine already opened.
+* Deterministic analysis is always available, so the pipeline cannot be blocked
+  by an AI outage - it degrades and says so.
+* Every outbound attempt is reported to the metrics sink, including failures.
+  Local budget rejections and cooldown skips are *not* outbound attempts and are
+  counted separately.
 """
 
 from __future__ import annotations
@@ -31,11 +40,23 @@ from .deterministic import DeterministicAnalyzer
 from .freeai import FreeAIProvider
 from .gemini import GeminiProvider
 from .groq import GroqProvider
+from .grok import GrokProvider
+from .sarvam import SarvamProvider
 from .prompts import PROMPT_VERSION, build_user_prompt, prompt_fingerprint
 
 logger = get_logger(__name__)
 
 UNAVAILABLE_FAILURES_BEFORE_OPEN = 2
+
+#: Used when a 429 did not carry a usable ``Retry-After``.
+DEFAULT_RATE_LIMIT_COOLDOWN = 60.0
+#: First cooldown after repeated ``unavailable`` failures; doubles per strike.
+UNAVAILABLE_BASE_COOLDOWN = 30.0
+#: Upper bound for any single cooldown. A run is capped at 20 minutes, so this
+#: still lets an honest ``Retry-After`` behave like a run-wide skip.
+MAX_COOLDOWN_SECONDS = 900.0
+
+_PERMANENT_KINDS = frozenset({"auth", "not_configured", "quota"})
 
 
 class AnalysisCache(Protocol):
@@ -62,11 +83,26 @@ class MetricsSink(Protocol):
 
 @dataclass(slots=True)
 class EngineStats:
+    """Accounting for one run, split so each outcome stays distinguishable.
+
+    ``by_provider`` counts successes only (the same contract as before).
+    ``calls`` counts successes, ``attempts`` counts real outbound requests.
+    Local budget rejections and cooldown skips never reach the network, so they
+    are counted separately and never appear as attempts.
+    """
+
     calls: int = 0
     cache_hits: int = 0
+    attempts: int = 0
     by_provider: dict[str, int] = field(default_factory=dict)
     errors: dict[str, int] = field(default_factory=dict)
     disabled: dict[str, str] = field(default_factory=dict)
+    local_rejections: dict[str, int] = field(default_factory=dict)
+    skipped: dict[str, int] = field(default_factory=dict)
+    fallback_reasons: dict[str, int] = field(default_factory=dict)
+
+    def record_attempt(self) -> None:
+        self.attempts += 1
 
     def record_success(self, provider: str) -> None:
         self.calls += 1
@@ -75,6 +111,12 @@ class EngineStats:
     def record_error(self, provider: str, kind: str) -> None:
         self.errors[kind] = self.errors.get(kind, 0) + 1
         logger.warning("provider_call_failed", provider=provider, kind=kind)
+
+    def record_local_rejection(self, provider: str) -> None:
+        self.local_rejections[provider] = self.local_rejections.get(provider, 0) + 1
+
+    def record_skip(self, reason: str) -> None:
+        self.skipped[reason] = self.skipped.get(reason, 0) + 1
 
 
 class IntelligenceEngine:
@@ -90,12 +132,16 @@ class IntelligenceEngine:
         metrics: MetricsSink | None = None,
         providers: list[IntelligenceProvider] | None = None,
         freeai_usage_lookup: Callable[[], Awaitable[int]] | None = None,
+        xai_usage_lookup: Callable[[], Awaitable[int]] | None = None,
+        sarvam_usage_lookup: Callable[[], Awaitable[int]] | None = None,
     ) -> None:
         self._settings = settings
         self._client = client
         self._cache = cache
         self._metrics = metrics
         self._fallback = DeterministicAnalyzer(signals)
+        self._xai_usage_lookup = xai_usage_lookup
+        self._sarvam_usage_lookup = sarvam_usage_lookup
         self.stats = EngineStats()
 
         if providers is not None:
@@ -123,10 +169,44 @@ class IntelligenceEngine:
                 chain.append(
                     GroqProvider(client, settings.groq_api_key, pinned_model=settings.groq_model)
                 )
+            if settings.xai_api_key:
+                chain.append(
+                    GrokProvider(
+                        client,
+                        settings.xai_api_key,
+                        model=settings.xai_model,
+                        base_url=settings.xai_base_url,
+                        max_output_tokens=settings.xai_max_output_tokens,
+                        daily_token_budget=settings.xai_daily_token_budget,
+                        max_calls_per_run=settings.xai_max_calls_per_run,
+                        usage_lookup=xai_usage_lookup,
+                    )
+                )
+            if settings.sarvam_api_key:
+                chain.append(
+                    SarvamProvider(
+                        client,
+                        settings.sarvam_api_key,
+                        model=settings.sarvam_model,
+                        base_url=settings.sarvam_base_url,
+                        max_output_tokens=settings.sarvam_max_output_tokens,
+                        daily_token_budget=settings.sarvam_daily_token_budget,
+                        max_calls_per_run=settings.sarvam_max_calls_per_run,
+                        usage_lookup=sarvam_usage_lookup,
+                    )
+                )
             self._providers = chain
 
+        #: Permanent for this run: a bad key or an exhausted daily pool cannot
+        #: recover inside one run.
         self._disabled: dict[str, str] = {}
+        #: Temporary: monotonic deadline per provider.
+        self._cooldown_until: dict[str, float] = {}
+        self._cooldown_reason: dict[str, str] = {}
         self._failures: dict[str, int] = {}
+        #: Last observed reason per provider, used to explain a fallback.
+        self._reasons: dict[str, str] = {}
+        self._state_lock = asyncio.Lock()
 
     async def analyze(self, entry: NormalizedEntry, source_name: str = "") -> AnalysisResult:
         fingerprint = prompt_fingerprint(entry)
@@ -138,38 +218,51 @@ class IntelligenceEngine:
                 return cached.model_copy(update={"cached": True})
 
         prompt = GLOBAL_REDACTOR.scrub_text(build_user_prompt(entry, source_name))
-        last_error: ProviderError | None = None
 
         for provider in self._providers:
             name = provider.name.value
-            if name in self._disabled:
+            blocked = await self._blocked_reason(name)
+            if blocked is not None:
+                # Skipping is free: no request, no metrics row, no token spend.
+                self._reasons[name] = blocked
+                self.stats.record_skip(blocked)
                 continue
+
             started = time.monotonic()
             try:
                 call = await provider.analyze(prompt)
             except ProviderError as exc:
-                last_error = exc
+                reason = _reason_for(exc)
+                self._reasons[name] = reason
                 self.stats.record_error(name, exc.kind)
-                if self._metrics is not None:
-                    await self._metrics.record_provider_call(
-                        provider=name,
-                        model_id="",
-                        ok=False,
-                        error_kind=exc.kind,
-                        latency_ms=int((time.monotonic() - started) * 1000),
-                        prompt_tokens=None,
-                        completion_tokens=None,
-                    )
-                self._handle_failure(name, exc)
+                if exc.local:
+                    self.stats.record_local_rejection(name)
+                else:
+                    self.stats.record_attempt()
+                    if self._metrics is not None:
+                        await self._metrics.record_provider_call(
+                            provider=name,
+                            model_id="",
+                            ok=False,
+                            error_kind=exc.kind,
+                            latency_ms=int((time.monotonic() - started) * 1000),
+                            prompt_tokens=None,
+                            completion_tokens=None,
+                        )
+                await self._handle_failure(name, exc)
                 continue
             except Exception as exc:  # noqa: BLE001 - never let a provider break the run
-                last_error = ProviderError(f"{type(exc).__name__}: {exc}", kind="unavailable")
+                self._reasons[name] = "unexpected"
                 self.stats.record_error(name, "unexpected")
-                self._handle_failure(name, last_error)
+                self.stats.record_attempt()
+                await self._handle_failure(
+                    name, ProviderError(f"{type(exc).__name__}: {exc}", kind="unavailable")
+                )
                 continue
 
+            self.stats.record_attempt()
             self.stats.record_success(name)
-            self._failures[name] = 0
+            await self._reset(name)
             if self._metrics is not None:
                 await self._metrics.record_provider_call(
                     provider=name,
@@ -184,7 +277,9 @@ class IntelligenceEngine:
             await self._store(fingerprint, result)
             return result
 
-        # Deterministic floor.
+        # Deterministic floor. The reason must describe reality: an empty chain
+        # is the only case that is genuinely "not configured".
+        fallback_reason = self._fallback_reason()
         payload = self._fallback.analyze_entry(entry)
         result = AnalysisResult(
             discovery_key=entry.canonical_key,
@@ -195,17 +290,21 @@ class IntelligenceEngine:
             input_fingerprint=fingerprint,
             latency_ms=0,
             cached=False,
-            fallback_reason=(
-                f"{last_error.kind}: {last_error}" if last_error else "no provider configured"
-            ),
+            fallback_reason=fallback_reason,
         )
         self.stats.record_success(Provider.DETERMINISTIC.value)
+        self.stats.fallback_reasons[fallback_reason] = (
+            self.stats.fallback_reasons.get(fallback_reason, 0) + 1
+        )
         if self._metrics is not None:
+            # Deliberately ``ok=False``: a local rules fallback is not an
+            # external API success. ``error_kind="fallback"`` keeps it visible
+            # in provider_usage without inventing a schema change.
             await self._metrics.record_provider_call(
                 provider=Provider.DETERMINISTIC.value,
                 model_id=self._fallback.model_id,
-                ok=True,
-                error_kind=None,
+                ok=False,
+                error_kind="fallback",
                 latency_ms=0,
                 prompt_tokens=None,
                 completion_tokens=None,
@@ -218,18 +317,90 @@ class IntelligenceEngine:
         )
         return result
 
-    def _handle_failure(self, provider: str, error: ProviderError) -> None:
-        if error.kind in {"auth", "not_configured", "rate_limit", "quota"}:
-            self._disabled[provider] = error.kind
-            self.stats.disabled[provider] = error.kind
-            logger.info("provider_disabled_for_run", provider=provider, kind=error.kind)
-            return
-        self._failures[provider] = self._failures.get(provider, 0) + 1
-        if self._failures[provider] >= UNAVAILABLE_FAILURES_BEFORE_OPEN:
-            self._disabled[provider] = "unavailable"
-            self.stats.disabled[provider] = "unavailable"
-            logger.info("provider_disabled_for_run", provider=provider, kind="unavailable")
+    # ------------------------------------------------------------- breaker state
+    def _fallback_reason(self) -> str:
+        if not self._providers:
+            return "no provider configured"
+        details = ", ".join(
+            f"{provider.name.value}={self._reasons.get(provider.name.value, 'not_attempted')}"
+            for provider in self._providers
+        )
+        return f"all providers unavailable: {details}"
 
+    async def _blocked_reason(self, provider: str) -> str | None:
+        """Return why ``provider`` may not be called now, or ``None`` if it may."""
+        async with self._state_lock:
+            if provider in self._disabled:
+                return self._disabled[provider]
+            deadline = self._cooldown_until.get(provider)
+            if deadline is None:
+                return None
+            if time.monotonic() < deadline:
+                return self._cooldown_reason.get(provider, "rate_limit")
+            # Cooldown elapsed: the provider is eligible again.
+            self._cooldown_until.pop(provider, None)
+            self._cooldown_reason.pop(provider, None)
+            self._failures[provider] = 0
+            logger.info("provider_cooldown_expired", provider=provider)
+            return None
+
+    async def _handle_failure(self, provider: str, error: ProviderError) -> None:
+        reason = _reason_for(error)
+        async with self._state_lock:
+            if error.kind in _PERMANENT_KINDS:
+                self._disabled[provider] = reason
+                self.stats.disabled[provider] = reason
+                logger.info("provider_disabled_for_run", provider=provider, kind=reason)
+                return
+            if error.kind == "rate_limit":
+                self._failures[provider] = 0
+                self._start_cooldown(
+                    provider,
+                    "rate_limit",
+                    error.retry_after
+                    if error.retry_after is not None
+                    else DEFAULT_RATE_LIMIT_COOLDOWN,
+                )
+                return
+            self._failures[provider] = self._failures.get(provider, 0) + 1
+            if self._failures[provider] >= UNAVAILABLE_FAILURES_BEFORE_OPEN:
+                strikes = self._failures[provider] - UNAVAILABLE_FAILURES_BEFORE_OPEN
+                self._start_cooldown(
+                    provider,
+                    "unavailable",
+                    UNAVAILABLE_BASE_COOLDOWN * (2**strikes),
+                )
+
+    def _start_cooldown(self, provider: str, reason: str, seconds: float) -> None:
+        """Open or extend a cooldown. Caller holds ``_state_lock``.
+
+        ``max()`` is intentional: a concurrent second failure must not *shorten*
+        a deadline another in-flight request already set. Cooldowns therefore
+        only ever grow, and never reopen a provider that is still cooling down.
+        """
+        duration = max(1.0, min(float(seconds), MAX_COOLDOWN_SECONDS))
+        deadline = time.monotonic() + duration
+        current = self._cooldown_until.get(provider)
+        if current is None or deadline > current:
+            self._cooldown_until[provider] = deadline
+        self._cooldown_reason[provider] = reason
+        self.stats.disabled[provider] = reason
+        logger.info(
+            "provider_cooling_down",
+            provider=provider,
+            kind=reason,
+            seconds=round(duration, 1),
+        )
+
+    async def _reset(self, provider: str) -> None:
+        """Clear breaker state after a success. Caller need not hold the lock."""
+        async with self._state_lock:
+            self._failures[provider] = 0
+            self._cooldown_until.pop(provider, None)
+            self._cooldown_reason.pop(provider, None)
+            self.stats.disabled.pop(provider, None)
+
+    # ------------------------------------------------------------------- helpers
     def _to_result(self, call: ProviderCall, prompt: str, fingerprint: str) -> AnalysisResult:
         payload = call.payload
         if not payload.usable():
@@ -260,6 +431,20 @@ class IntelligenceEngine:
             logger.warning("analysis_cache_write_failed", error=str(exc))
 
 
+def _reason_for(error: ProviderError) -> str:
+    """Stable, operator-readable reason used in fallback reports.
+
+    The provider's sanitized error code (never a message or a body) is kept for
+    request-shaped failures, so ``groq=bad_request(json_validate_failed)`` in a
+    run report explains the cause without exposing prompt content.
+    """
+    if error.kind == "quota" and error.local:
+        return "local_budget"
+    if error.code:
+        return f"{error.kind}({error.code})"
+    return error.kind
+
+
 def build_engine(
     settings: Settings,
     signals: SignalsConfig,
@@ -268,6 +453,8 @@ def build_engine(
     cache: AnalysisCache | None = None,
     metrics: MetricsSink | None = None,
     freeai_usage_lookup: Callable[[], Awaitable[int]] | None = None,
+    xai_usage_lookup: Callable[[], Awaitable[int]] | None = None,
+    sarvam_usage_lookup: Callable[[], Awaitable[int]] | None = None,
 ) -> IntelligenceEngine:
     return IntelligenceEngine(
         settings=settings,
@@ -276,4 +463,6 @@ def build_engine(
         cache=cache,
         metrics=metrics,
         freeai_usage_lookup=freeai_usage_lookup,
+        xai_usage_lookup=xai_usage_lookup,
+        sarvam_usage_lookup=sarvam_usage_lookup,
     )

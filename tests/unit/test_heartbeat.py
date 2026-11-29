@@ -77,3 +77,52 @@ def test_an_unparseable_string_is_treated_as_missing(monkeypatch):
 def test_after_the_last_slot_a_missing_run_is_stale(monkeypatch, hour, minute):
     _set_now(monkeypatch, ist(2026, 11, 24, hour, minute))
     assert _reporter()._is_stale(ist(2026, 11, 24, 20, 30)) is True
+
+
+# ----------------------------------------------------------------- provider health
+#
+# The deterministic floor is written with ok=false / error_kind='fallback' so it
+# stays visible in provider_usage. It is not a failed outbound request and must
+# not be reported as one.
+
+from ai_radar.operations.heartbeat import _provider_summary  # noqa: E402
+
+
+class _HealthRepo:
+    def __init__(self, health: dict[str, dict[str, int]]) -> None:
+        self._health = health
+        self.saved: dict[str, object] = {}
+
+    async def overview(self) -> dict[str, object]:
+        return {}
+
+    async def provider_health(self, hours: int = 24) -> dict[str, dict[str, int]]:
+        return self._health
+
+    async def set_state(self, key: str, value: object) -> None:
+        self.saved[key] = value
+
+
+def test_provider_summary_counts_outbound_failures():
+    assert _provider_summary({"successes": 3, "failures": 1, "fallbacks": 0}) == "3ok/1err"
+
+
+def test_provider_summary_separates_the_deterministic_floor():
+    assert _provider_summary({"successes": 0, "failures": 0, "fallbacks": 40}) == "0ok/0err/40fb"
+
+
+def test_provider_summary_tolerates_missing_keys():
+    assert _provider_summary({"successes": 2}) == "2ok/0err"
+
+
+async def test_snapshot_does_not_report_a_fallback_as_a_failure(monkeypatch):
+    _set_now(monkeypatch, ist(2026, 11, 24, 9, 0))
+    repo = _HealthRepo(
+        {
+            "gemini": {"successes": 2, "failures": 1, "fallbacks": 0},
+            "deterministic": {"successes": 0, "failures": 0, "fallbacks": 40},
+        }
+    )
+    snapshot = await HeartbeatReporter(repo, None).snapshot()  # type: ignore[arg-type]
+    assert snapshot.providers["gemini"] == "2ok/1err"
+    assert snapshot.providers["deterministic"] == "0ok/0err/40fb"

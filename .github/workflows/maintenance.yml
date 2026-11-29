@@ -40,3 +40,15 @@ jobs:
           pip install -r requirements.lock
       - name: Health check
         run: python -m ai_radar maintenance
+
+      # The maintenance job owns the heartbeat, so a failure here must be visible.
+      # The ping URL is never echoed.
+      - name: Signal failure to the external monitor
+        if: failure()
+        continue-on-error: true
+        env:
+          HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
+        run: |
+          if [ -n "${HEALTHCHECKS_PING_URL}" ]; then
+            curl -fsS --max-time 10 --retry 2 "${HEALTHCHECKS_PING_URL%/}/fail" > /dev/null || true
+          fi

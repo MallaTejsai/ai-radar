@@ -18,6 +18,7 @@ import json
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from ..models.backup import BackupManifest
@@ -159,6 +160,41 @@ class BackupService:
             raise BackupError(f"backup payload is not valid gzip JSON: {exc}") from exc
         if len(decoded) != manifest.uncompressed_bytes:
             raise BackupError("uncompressed size does not match the manifest")
+
+    # -------------------------------------------------------------- local copy
+    async def run_local(self, directory: Path) -> BackupManifest:
+        """Export to a local file and prove the written bytes are intact.
+
+        The offsite copy still needs Google Drive, but this path makes the export
+        executable and verifiable without any OAuth grant: the file is written
+        atomically, then read back and hashed against the manifest. It is recorded
+        in ``backup_manifests`` exactly like a Drive backup, so an operator can
+        see that the chain ran.
+        """
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        manifest, payload = await self.export()
+        await self._repo.save_backup(manifest)
+        self.verify_locally(manifest, payload)
+
+        target = directory / manifest.file_name
+        temporary = target.with_name(target.name + ".tmp")
+        temporary.write_bytes(payload)
+        temporary.replace(target)
+
+        written = target.read_bytes()
+        if sha256_bytes(written) != manifest.sha256_checksum:
+            manifest.status = "FAILED"
+            manifest.notes.append("written file does not match the exported checksum")
+            await self._repo.save_backup(manifest)
+            raise BackupError(manifest.notes[-1])
+
+        manifest.status = "VALIDATED"
+        manifest.validated_at = utcnow()
+        manifest.notes.append(f"local copy verified by SHA-256 ({manifest.file_name})")
+        await self._repo.save_backup(manifest)
+        logger.info("backup_validated_locally", backup_id=manifest.backup_id)
+        return manifest
 
     # ------------------------------------------------------------------ upload
     async def run(self, *, retention: int = 12) -> BackupManifest:

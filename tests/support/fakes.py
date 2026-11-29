@@ -14,12 +14,22 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ai_radar.models.analysis import AnalysisResult
-from ai_radar.models.core import DeliveryStatus
+from ai_radar.models.core import DeliveryStatus, RunStatus
 from ai_radar.models.delivery import DeliveryIntent
 from ai_radar.models.discovery import DiscoveryRecord
 from ai_radar.models.run import RunReport
 from ai_radar.models.source import SourceSpec, SourceState
 from ai_radar.utils.timeutil import utcnow
+
+
+def _as_datetime(value):
+    """Accept the ISO strings ``model_dump(mode="json")`` produces."""
+    if value is None or isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
 
 
 class _RowsCursor:
@@ -188,14 +198,30 @@ class FakeRepository:
         self.queued_for.append(discovery_id)
         return delivery_id
 
-    async def claim_deliveries(self, worker_id, limit):
+    def _discovery_published_at(self, discovery_id):
+        for row in self.discoveries.values():
+            if row.get("id") == discovery_id:
+                return _as_datetime(row.get("published_at"))
+        return None
+
+    async def claim_deliveries(self, worker_id, limit, *, max_age_hours=None):
         now = utcnow()
-        ready = [
-            row
-            for row in self.deliveries.values()
-            if row["status"] in (DeliveryStatus.PENDING.value, DeliveryStatus.RETRY_WAIT.value)
-            and row["next_attempt_at"] <= now
-        ]
+        ready = []
+        for row in self.deliveries.values():
+            if row["status"] not in (
+                DeliveryStatus.PENDING.value,
+                DeliveryStatus.RETRY_WAIT.value,
+            ):
+                continue
+            if row["next_attempt_at"] > now:
+                continue
+            if max_age_hours is not None:
+                published = self._discovery_published_at(row["discovery_id"])
+                if published is not None:
+                    age_hours = (now - published).total_seconds() / 3600.0
+                    if age_hours > max_age_hours:
+                        continue
+            ready.append(row)
         ready.sort(key=lambda row: row["created_at"])
         claimed = []
         for row in ready[:limit]:
@@ -251,6 +277,26 @@ class FakeRepository:
             }
         )
 
+    async def expire_stale_deliveries(self, max_age_hours):
+        now = utcnow()
+        expired = 0
+        for row in self.deliveries.values():
+            if row["status"] not in (
+                DeliveryStatus.PENDING.value,
+                DeliveryStatus.RETRY_WAIT.value,
+            ):
+                continue
+            published = self._discovery_published_at(row["discovery_id"])
+            if published is None:
+                continue
+            if (now - published).total_seconds() / 3600.0 > max_age_hours:
+                row["status"] = DeliveryStatus.UNKNOWN.value
+                row["last_error"] = (
+                    "expired: discovery older than the alert window before delivery"
+                )
+                expired += 1
+        return expired
+
     async def release_stale_claims(self, older_than_minutes=15):
         return 0
 
@@ -261,6 +307,14 @@ class FakeRepository:
         return counts
 
     # --------------------------------------------------------------------- runs
+    async def abandon_stale_runs(self, *, exclude_run_id: str = "") -> int:
+        abandoned = 0
+        for run_id, run in self.runs.items():
+            if run_id != exclude_run_id and run.status.value == "running":
+                run.status = RunStatus.FAILED
+                abandoned += 1
+        return abandoned
+
     async def start_run(self, report: RunReport):
         self.runs[report.run_id] = report
 
@@ -317,10 +371,19 @@ class FakeRepository:
         )
 
     async def provider_health(self, hours=24):
+        # Mirrors the SQL: a deterministic fallback is visible but is not a
+        # failed outbound request.
         summary: dict[str, dict[str, int]] = {}
         for call in self.provider_calls:
-            bucket = summary.setdefault(call["provider"], {"successes": 0, "failures": 0})
-            bucket["successes" if call["ok"] else "failures"] += 1
+            bucket = summary.setdefault(
+                call["provider"], {"successes": 0, "failures": 0, "fallbacks": 0}
+            )
+            if call["ok"]:
+                bucket["successes"] += 1
+            elif call.get("error_kind") == "fallback":
+                bucket["fallbacks"] += 1
+            else:
+                bucket["failures"] += 1
         return summary
 
     async def quota_used_today(self, provider):

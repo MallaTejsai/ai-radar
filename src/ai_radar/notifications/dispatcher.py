@@ -45,12 +45,16 @@ class DeliveryDispatcher:
         worker_id: str,
         category_names: Mapping[str, str] | None = None,
         max_per_run: int = 5,
+        alert_max_age_hours: int | None = None,
     ) -> None:
         self._repo = repository
         self._telegram = telegram
         self._worker_id = worker_id
         self._category_names = dict(category_names or {})
         self._max_per_run = max_per_run
+        #: Re-checked at claim time so a starved queue cannot deliver stale news
+        #: days after it was fresh enough to be queued.
+        self._alert_max_age_hours = alert_max_age_hours
 
     async def queue(self, discovery_id: str, row: Mapping) -> bool:
         """Persist a delivery intent for one verified discovery."""
@@ -72,7 +76,18 @@ class DeliveryDispatcher:
         if released:
             logger.warning("stale_delivery_claims_released", count=released)
 
-        claimed = await self._repo.claim_deliveries(self._worker_id, cap)
+        if self._alert_max_age_hours is not None:
+            expired = await self._repo.expire_stale_deliveries(self._alert_max_age_hours)
+            if expired:
+                logger.warning(
+                    "stale_deliveries_expired",
+                    count=expired,
+                    max_age_hours=self._alert_max_age_hours,
+                )
+
+        claimed = await self._repo.claim_deliveries(
+            self._worker_id, cap, max_age_hours=self._alert_max_age_hours
+        )
         if not claimed:
             return outcome
 

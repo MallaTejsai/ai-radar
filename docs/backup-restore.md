@@ -115,6 +115,11 @@ Four independent checks, in order:
 4. **On restore** — the download is hashed again and compared with the checksum
    stored on the Drive file; the inner `tables_sha256` is recomputed and compared.
    A backup with no recorded checksum is refused, not accepted.
+5. **Selection** — without `--file-id`, the newest archive is tried first. A newer
+   file that fails any check above is skipped, named in `skipped_candidates`, and
+   the newest archive that *does* verify is used, so one bad upload cannot block
+   recovery. An explicitly requested `--file-id` is taken literally and fails
+   loudly instead of being replaced.
 
 `npm`-style "HTTP 200 means success" reasoning is deliberately not used anywhere in
 this path.
@@ -158,6 +163,14 @@ The service applies migrations to the target, truncates only the known memory
 tables, loads every row from the archive, and compares per-table counts with the
 manifest. Any mismatch is an error.
 
+It then advances every `bigserial` sequence past the highest restored id
+(`sequences_resynced` in the output). The archive carries explicit primary keys and
+the load starts from an empty table, so without this step the restored database
+would look complete and reject the next row the pipeline inserts.
+
+The reported JSON also carries `skipped_candidates`, naming any newer archive that
+failed verification before this one was chosen.
+
 5. Spot-check the result:
 
 ```sql
@@ -169,13 +182,48 @@ select status, count(*) from deliveries group by status;
 6. Only after that should you consider repointing `DATABASE_URL` at the restored
    database. Keep the old database until the new one has served a full day.
 
+### Strict rehearsal (ephemeral database)
+
+`restore` truncates and loads whatever `RESTORE_DATABASE_URL` names. `--rehearsal`
+does the same load, but only into a dedicated throwaway database that **you**
+create and name: the CLI never creates a database, and with neither
+`REHEARSAL_DATABASE_URL` nor `--target-dsn` supplied it stops before connecting.
+
+```powershell
+$env:REHEARSAL_DATABASE_URL = "<DSN of a local throwaway database>"
+ai-radar restore --rehearsal
+```
+
+It only connects to a throwaway database. The target guard refuses any host that is
+not loopback or a container service name (so no Supabase endpoint can be reached),
+any database whose name lacks `rehearsal`/`test`/`ci`/`scratch`/`sandbox`, and any
+endpoint matching `DATABASE_URL` or the staging DSN. It then:
+
+1. verifies the Drive SHA-256 and the inner `tables_sha256` - before any SQL;
+2. checks the manifest schema version and its table coverage;
+3. applies the migrations to the empty database;
+4. confirms every expected table exists;
+5. restores every row in one transaction;
+6. compares each table's row count with the manifest, zero included;
+7. confirms every primary key exists and scans each foreign key for orphans;
+8. reads rows back (counts, a join, a JSONB predicate, one real row);
+9. drops the `public` schema again - on success and after a failure.
+
+`--verify-only`, `--rehearsal` and `--cleanup` are mutually exclusive; the parser
+rejects a combination rather than silently picking one.
+
+`--cleanup` performs step 9 alone; that is what the workflow's `if: always()` step
+runs. Nothing in this path writes to `backup_manifests`, so `restore_tested_at`
+stays `null` until a separate, deliberate step marks it.
+
 ### Restore drill cadence
 
 - After any schema migration.
 - Quarterly otherwise.
 - Automatically after each weekly backup when the repository variable
-  `RESTORE_REHEARSAL=enabled` is set; the rehearsal job uses
-  `RESTORE_DATABASE_URL` and never the production DSN.
+  `RESTORE_REHEARSAL=enabled` is set. That job (`.github/workflows/backup.yml`)
+  starts a `postgres:16` service container, receives no database secret, and needs
+  no external database; `REHEARSAL_DATABASE_URL` exists only for local runs.
 
 ## 6. Failure modes
 

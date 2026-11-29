@@ -48,6 +48,7 @@ def test_message_contains_every_required_section():
         "Why it matters",
         "Practical use case",
         "Pricing / licence",
+        "Availability",
         "Published",
         "Evidence",
     ):
@@ -58,6 +59,25 @@ def test_unverified_pricing_is_stated_explicitly():
     message = build_alert_message(row(pricing_status="UNVERIFIED"))
     assert "Unverified" in message
     assert "No pricing statement was found" in message
+
+
+def test_availability_answer_is_rendered_not_only_collected():
+    """The verifier records availability; the alert must actually show it."""
+    message = build_alert_message(row(verification={"availability_check": "CONFIRMED"}))
+    assert "<b>Availability</b> Available" in message
+
+    message = build_alert_message(row(verification={"availability_check": "DISPROVED"}))
+    assert "<b>Availability</b> Not reachable" in message
+
+    message = build_alert_message(row(verification={}))
+    assert "<b>Availability</b> Availability not stated" in message
+
+
+def test_licence_note_is_rendered_when_the_analysis_has_one():
+    message = build_alert_message(
+        row(analysis={"license_note": "Apache-2.0 with a commercial add-on"})
+    )
+    assert "<b>Licence</b> Apache-2.0 with a commercial add-on" in message
 
 
 def test_restricted_licence_is_called_out():

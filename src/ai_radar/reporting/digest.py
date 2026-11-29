@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 
 from ..models.backup import DigestContent
 from ..notifications.format import (
+    AVAILABILITY_LABEL,
     PRIORITY_ICON,
     PRICING_LABEL,
     build_digest_header,
@@ -42,8 +43,21 @@ def _item(row: Mapping[str, Any], index: int | None = None) -> str:
     icon = PRIORITY_ICON.get(str(row.get("priority_label") or ""), "•")
     pricing = PRICING_LABEL.get(str(row.get("pricing_status") or "UNVERIFIED"), "Unverified")
     alerted = " ✓" if row.get("already_alerted") else ""
+    verification = row.get("verification") or {}
+    availability = str(verification.get("availability_check") or "INSUFFICIENT")
     parts = [f"{prefix}{icon} <b>{esc(_title(row))}</b>{alerted}"]
-    parts.append(f"   {esc(pricing)} · {esc(row.get('category') or '')}")
+    parts.append(
+        f"   {esc(pricing)} · "
+        f"{esc(AVAILABILITY_LABEL.get(availability, availability))} · "
+        f"{esc(row.get('category') or '')}"
+    )
+    analysis = row.get("analysis") or {}
+    why = str(analysis.get("why_it_matters") or "").strip()
+    if why:
+        parts.append(f"   Why it matters: {esc(truncate(why, 160))}")
+    license_note = str(analysis.get("license_note") or "").strip()
+    if license_note:
+        parts.append(f"   Licence: {esc(truncate(license_note, 120))}")
     link = _link(row)
     if link:
         parts.append(f"   {link}")
@@ -82,32 +96,53 @@ class DigestBuilder:
             return True
 
         top = ordered[:5]
+
+        def _key(item: Mapping[str, Any]) -> str:
+            return str(item.get("canonical_key") or "")
+
+        # Every discovery is rendered at most once. "Top discoveries" and the
+        # category/free sections used to select independently, so a free top
+        # finding appeared in all three and doubled the length of the message.
+        shown: set[str] = set()
         add("<b>Top discoveries</b>")
         for index, row in enumerate(top, 1):
             if not add(_item(row, index)):
                 break
+            if _key(row):
+                shown.add(_key(row))
 
+        # The free/open-source view is cross-cutting, so it runs last: when it ran
+        # in the middle it could consume the only unshown row of a later topical
+        # section and drop that section from the digest entirely.
         sections: list[tuple[str, str]] = [
             ("ai_models", "Important model releases"),
             ("ai_coding_tools", "Best AI coding tools"),
-            ("__free__", "Useful free / open-source findings"),
             ("ai_industry_updates", "Significant industry developments"),
+            ("__free__", "Useful free / open-source findings"),
         ]
 
-        for key, heading in sections:
-            if key == "__free__":
+        for section_key, heading in sections:
+            if section_key == "__free__":
                 subset = [
                     row
                     for row in ordered
-                    if str(row.get("pricing_status")) in {"FREE", "FREE_TIER", "OPEN_SOURCE"}
+                    if _key(row) not in shown
+                    and str(row.get("pricing_status")) in {"FREE", "FREE_TIER", "OPEN_SOURCE"}
                 ][:3]
             else:
-                subset = [row for row in ordered if str(row.get("category")) == key][:3]
+                subset = [
+                    row
+                    for row in ordered
+                    if _key(row) not in shown and str(row.get("category")) == section_key
+                ][:3]
             if not subset:
                 continue
             block_lines = [f"<b>{esc(heading)}</b>"]
             block_lines.extend(_item(row) for row in subset)
-            add("\n".join(block_lines))
+            if add("\n".join(block_lines)):
+                for row in subset:
+                    if _key(row):
+                        shown.add(_key(row))
 
         recommendation = self._recommendation(ordered)
         if recommendation:

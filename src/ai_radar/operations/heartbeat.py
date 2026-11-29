@@ -31,6 +31,19 @@ STATE_KEY = "heartbeat"
 SLOT_GRACE_MINUTES = 60
 
 
+def _provider_summary(counts: dict[str, int]) -> str:
+    """``3ok/1err`` for outbound calls, with ``/Nfb`` for the deterministic floor.
+
+    A local rules analysis is not a failed provider request, so it is reported
+    separately rather than inflating the error count.
+    """
+    text = f"{counts.get('successes', 0)}ok/{counts.get('failures', 0)}err"
+    fallbacks = counts.get("fallbacks", 0)
+    if fallbacks:
+        text += f"/{fallbacks}fb"
+    return text
+
+
 class HeartbeatReporter:
     def __init__(
         self,
@@ -50,8 +63,7 @@ class HeartbeatReporter:
         provider_health = await self._repo.provider_health(hours=24)
 
         providers = {
-            name: f"{counts['successes']}ok/{counts['failures']}err"
-            for name, counts in provider_health.items()
+            name: _provider_summary(counts) for name, counts in provider_health.items()
         }
 
         last_success: datetime | None = overview.get("last_successful_run_at")

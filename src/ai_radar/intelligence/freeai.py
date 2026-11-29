@@ -22,6 +22,7 @@ The accounting query sums both columns, so the meaning stays consistent.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Awaitable, Callable
 
@@ -75,6 +76,10 @@ class FreeAIProvider:
         self._verify_models = verify_models
         self._calls = 0
         self._verified = False
+        #: Serialises "check the budget, then reserve the slot". Without it the
+        #: check and the increment straddle an ``await`` (the usage lookup), so
+        #: two concurrent analysis workers can both pass a one-call cap.
+        self._lock = asyncio.Lock()
 
     @property
     def configured(self) -> bool:
@@ -113,8 +118,9 @@ class FreeAIProvider:
 
     async def analyze(self, prompt: str) -> ProviderCall:
         model = await self.resolve_model()
-        await self._check_budget()
-        self._calls += 1
+        # Admission happens exactly once, under the lock. A rejected call never
+        # consumes the allowance and never opens a socket.
+        await self._reserve_call()
 
         body = {
             "model": model,
@@ -182,11 +188,26 @@ class FreeAIProvider:
             http_status=response.status,
         )
 
+    async def _reserve_call(self) -> None:
+        """Atomically check the budget and consume one call slot.
+
+        The lock is held across the usage lookup so concurrent workers cannot
+        both observe ``self._calls`` below the cap. The reservation is not rolled
+        back on an HTTP failure: the request was genuinely sent, and the token
+        pool is charged for it.
+        """
+        async with self._lock:
+            await self._check_budget()
+            self._calls += 1
+
     async def _check_budget(self) -> None:
         if self._calls >= self._max_calls:
+            # ``local=True``: the router must not record this as an outbound
+            # request, and the fallback reason becomes ``local_budget``.
             raise ProviderError(
                 f"free.ai per-run cap reached ({self._max_calls} call(s)); deferring to the next provider",
                 kind="quota",
+                local=True,
             )
         if self._usage_lookup is None:
             return
@@ -200,5 +221,6 @@ class FreeAIProvider:
             raise ProviderError(
                 f"free.ai rolling 24h token budget reached ({used}/{self._daily_budget})",
                 kind="quota",
+                local=True,
             )
 

@@ -121,6 +121,42 @@ returns is executed.
 - Scheduled jobs run from the default branch only; pull requests cannot deploy.
 - Dependabot (`.github/dependabot.yml`) proposes pinned version bumps weekly.
 
+#### Dependency review is gated on repository visibility
+
+GitHub serves the dependency-review API to **public** repositories, and to private
+repositories only when they carry a GitHub Advanced Security (or GitHub Code
+Security) licence. On an unlicensed private repository the action stops at its
+first API call with `403 Forbidden`. Enabling the dependency graph does not change
+that, and no `permissions:` block can: the 403 is an entitlement, not a token
+scope. Buying a licence and changing visibility are both owner decisions, so the
+workflow adapts instead.
+
+`.github/workflows/tests.yml`:
+
+```yaml
+dependency-review:
+  if: >
+    github.event_name == 'pull_request' &&
+    github.event.repository.visibility == 'public'
+  permissions:
+    contents: read
+    pull-requests: read
+```
+
+Consequences:
+
+- **Public repository** - the job runs and is blocking (`fail-on-severity: high`).
+- **Private repository** - the job is **skipped**, which GitHub reports as a neutral
+  conclusion. The run is not red, no other job `needs` it, and a `workflow_dispatch`
+  or `push` run never starts it.
+- The job takes `pull-requests: read` only and sets `comment-summary-in-pr: never`,
+  because commenting on the PR would require `pull-requests: write`. The verdict is
+  still the job result and the run summary.
+- Private-phase supply-chain coverage is unchanged and still blocking where it
+  matters: `secret-scan` (working tree + full history) fails the build, the test
+  matrix runs on Python 3.12 and 3.13, and `dependency-audit` (`pip-audit`) reports
+  advisories without blocking an unrelated fix.
+
 ### Cost safety as a security control
 
 There is no code path that can enable a paid API. If every configured provider fails,
@@ -148,6 +184,7 @@ the deterministic analyser runs. A misconfigured provider cannot create a bill.
 | Free-tier provider disappears or changes limits | analysis degrades to deterministic | provider chain, quota tracking, health checks | mitigated |
 | GitHub disables scheduled workflows after 60 days of repository inactivity (public repos) | silent stop | external heartbeat pages; monthly keepalive commit | detected, manual action |
 | Supabase pauses an idle project | runs fail until resumed | hourly activity, heartbeat alert | detected |
+| A paid provider cap is bypassed by concurrency | unbudgeted spend | atomic slot reservation before the HTTP call; concurrency regression test | fixed 2026-11-25 |
 | Laptop or phone compromise | repo access, not production secrets | secrets live in GitHub; rotate on suspicion | accepted |
 | Project folder inside OneDrive | `.env` synced to cloud, file locks | keep the repo outside OneDrive (see setup-windows.md) | operational |
 
@@ -164,6 +201,37 @@ the deterministic analyser runs. A misconfigured provider cannot create a bill.
 5. **Restore if needed** — follow [backup-restore.md](backup-restore.md); restore
    into a new database, never over the live one.
 6. **Record** — what leaked, what rotated, what was verified afterwards.
+
+## 5b. Publishing the repository publicly
+
+Before the repository is made public, and on every push afterwards:
+
+```bash
+python scripts/check_secrets.py --history
+```
+
+The scanner covers every tracked and untracked file plus every line added **or
+removed** by every commit. It prints the rule, file and line/commit only. CI runs
+the same command in `tests.yml` and fails the build on a finding.
+
+Synthetic fixtures that must contain credential shapes are listed by exact path in
+[`.github/secret-scan-allowlist.txt`](../.github/secret-scan-allowlist.txt). Do not
+add application code, workflows or reports there.
+
+If a real credential is found:
+
+1. **Rotate it immediately.** Assume it is already public.
+2. **Remove it from the current tree** and confirm the scanner is clean.
+3. **Rewrite history** before publishing (`git filter-repo --replace-text`, then
+   force-push a fresh clone), or publish from a new repository that starts at a
+   single reviewed commit. A later commit that deletes the value does not remove
+   it from the object database GitHub serves.
+4. **Note what leaked**: file, commit, credential type. Never reproduce the value
+   in a report, an issue or a chat message.
+
+Non-credential private identifiers (hostnames, project refs, account ids) are not
+secrets, but they still reveal infrastructure. Treat them the same way before a
+public release: they belong in the rewrite set, not in documentation.
 
 ## 6. What the system deliberately does not do
 

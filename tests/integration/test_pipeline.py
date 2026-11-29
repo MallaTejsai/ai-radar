@@ -69,6 +69,37 @@ async def test_full_pipeline_persists_verifies_and_alerts(base_config, fake_repo
     assert fake_repo.runs[report.run_id].status is RunStatus.COMPLETED
 
 
+TWO_ITEMS_TEMPLATE = """<?xml version="1.0"?><rss version="2.0"><channel><title>Test</title>
+<item><title>Introducing Model X, a new coding model</title><link>https://example.com/a</link>
+<description>A new model with a free tier and long context support.</description><pubDate>{date}</pubDate></item>
+<item><title>Introducing Model Y, another coding model</title><link>https://example.com/b</link>
+<description>A new model with a free tier and long context support.</description><pubDate>{date}</pubDate></item>
+</channel></rss>"""
+
+
+async def test_one_run_drains_the_queue_up_to_the_configured_cap(
+    base_config, fake_repo, monkeypatch
+):
+    """A backlog must not drain one alert per run when the cap allows more."""
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+
+    monkeypatch.setattr(pipeline_module, "RunLock", AlwaysLocked)
+    date = format_datetime(datetime.now(timezone.utc) - timedelta(hours=2), usegmt=True)
+    telegram = FakeTelegram()
+    http, pipeline = build_pipeline(
+        base_config, fake_repo, make_handler(TWO_ITEMS_TEMPLATE.format(date=date)), telegram=telegram
+    )
+    try:
+        report = await pipeline.run(trigger="test")
+    finally:
+        await http.aclose()
+
+    assert report.persisted_new == 2
+    assert report.alerts_sent == 2
+    assert len(telegram.sent) == 2
+
+
 async def test_second_run_does_not_realert_the_same_discovery(base_config, fake_repo, monkeypatch):
     monkeypatch.setattr(pipeline_module, "RunLock", AlwaysLocked)
     telegram = FakeTelegram()

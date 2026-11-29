@@ -407,19 +407,29 @@ class Repository:
 
     # ---------------------------------------------------------------- deliveries
     async def claim_deliveries(
-        self, worker_id: str, limit: int
+        self, worker_id: str, limit: int, *, max_age_hours: int | None = None
     ) -> list[DeliveryIntent]:
-        """Atomically claim up to ``limit`` dispatchable deliveries."""
+        """Atomically claim up to ``limit`` dispatchable deliveries.
+
+        ``max_age_hours`` is re-checked here, not only when the intent was
+        queued: a backlog drained slowly must never deliver news that is older
+        than the alert window just because it was fresh when queued. Rows that
+        fail the age check stay unclaimed and are expired by
+        :meth:`expire_stale_deliveries`.
+        """
         async with self._db.transaction() as cursor:
             await cursor.execute(
                 """
                 with claimed as (
-                    select id
-                      from deliveries
-                     where status in ('PENDING', 'RETRY_WAIT')
-                       and next_attempt_at <= now()
-                     order by created_at
-                     for update skip locked
+                    select dl.id
+                      from deliveries dl
+                      join discoveries d on d.id = dl.discovery_id
+                     where dl.status in ('PENDING', 'RETRY_WAIT')
+                       and dl.next_attempt_at <= now()
+                       and (%s::int is null or d.published_at is null
+                            or d.published_at >= now() - make_interval(hours => %s::int))
+                     order by dl.created_at
+                     for update of dl skip locked
                      limit %s
                 )
                 update deliveries d
@@ -433,7 +443,7 @@ class Repository:
                           d.message_text, d.message_hash, d.telegram_message_id,
                           d.last_error, d.claimed_by, d.claimed_at, d.created_at
                 """,
-                (limit, worker_id),
+                (max_age_hours, max_age_hours, limit, worker_id),
             )
             rows = await cursor.fetchall()
 
@@ -516,6 +526,33 @@ class Repository:
                 (reason[:1000], max(1, delay_seconds), delivery_id),
             )
 
+    async def expire_stale_deliveries(self, max_age_hours: int) -> int:
+        """Close intents whose discovery is older than the alert window.
+
+        They are never sent later. ``UNKNOWN`` is used (rather than silently
+        deleting the row) because it keeps the decision auditable and shows up
+        in the heartbeat for review.
+        """
+        async with self._db.transaction() as cursor:
+            await cursor.execute(
+                """
+                update deliveries dl
+                   set status = 'UNKNOWN',
+                       last_error = 'expired: discovery older than the alert window before delivery',
+                       claimed_by = null,
+                       claimed_at = null
+                  from discoveries d
+                 where d.id = dl.discovery_id
+                   and dl.status in ('PENDING', 'RETRY_WAIT')
+                   and d.published_at is not null
+                   and d.published_at < now() - make_interval(hours => %s)
+                returning dl.id
+                """,
+                (max_age_hours,),
+            )
+            rows = await cursor.fetchall()
+        return len(rows)
+
     async def release_stale_claims(self, older_than_minutes: int = 15) -> int:
         """Return abandoned SENDING rows to a reviewable state.
 
@@ -546,6 +583,28 @@ class Repository:
         return {row["status"]: int(row["n"]) for row in rows}
 
     # ------------------------------------------------------------- workflow runs
+    async def abandon_stale_runs(self, *, exclude_run_id: str = "") -> int:
+        """Close runs that were killed mid-flight.
+
+        A crash leaves ``status = 'running'`` with no ``finished_at`` forever, which
+        makes the latest-run query report a run that is not happening and hides the
+        gap that recovery is meant to cover. This is only safe because the pipeline
+        calls it while holding the run advisory lock: no other run can be live, so
+        any other ``running`` row is a crash, not a concurrent run.
+        """
+        async with self._db.transaction() as cursor:
+            await cursor.execute(
+                """
+                update workflow_runs
+                   set status = 'failed',
+                       finished_at = coalesce(finished_at, now()),
+                       report = report || '{"abandoned": true}'::jsonb
+                 where status = 'running' and run_id <> %s
+                """,
+                (exclude_run_id,),
+            )
+            return cursor.rowcount or 0
+
     async def start_run(self, report: RunReport) -> None:
         async with self._db.transaction() as cursor:
             await cursor.execute(
@@ -823,12 +882,25 @@ class Repository:
             )
 
     async def provider_health(self, hours: int = 24) -> dict[str, dict[str, int]]:
+        """Outbound provider outcomes over a trailing window.
+
+        ``fallbacks`` is counted separately from ``failures`` on purpose. The
+        deterministic floor is recorded with ``ok = false`` and
+        ``error_kind = 'fallback'`` so the row stays visible in ``provider_usage``,
+        but a local rules analysis is not a failed outbound request and must not
+        be reported as one.
+        """
         async with self._db.transaction() as cursor:
             await cursor.execute(
                 """
                 select provider,
                        count(*) filter (where ok) as successes,
-                       count(*) filter (where not ok) as failures
+                       count(*) filter (
+                           where not ok and error_kind is distinct from 'fallback'
+                       ) as failures,
+                       count(*) filter (
+                           where not ok and error_kind = 'fallback'
+                       ) as fallbacks
                   from provider_usage
                  where occurred_at > now() - make_interval(hours => %s)
                  group by provider
@@ -840,6 +912,7 @@ class Repository:
             row["provider"]: {
                 "successes": int(row["successes"]),
                 "failures": int(row["failures"]),
+                "fallbacks": int(row["fallbacks"]),
             }
             for row in rows
         }

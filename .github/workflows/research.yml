@@ -45,6 +45,20 @@ jobs:
       FREEAI_MODEL: ${{ vars.FREEAI_MODEL }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      # Optional, verified model pins. Empty -> resolved from each provider's
+      # live catalogue (recommended); set the repository variable to pin one.
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+      GROQ_MODEL: ${{ vars.GROQ_MODEL }}
+      # Analysis cap. This environment variable is the effective limit, capped
+      # further by limits.max_analyses_per_run in config/settings.yaml (the
+      # pipeline uses the stricter of the two). Default 40, unchanged.
+      # Sarvam is a PAID provider. Without this line the adapter is never
+      # constructed in the cloud and the router silently degrades to
+      # deterministic analysis. The per-run cap and rolling token budget keep
+      # their safe defaults (1 call, 5,000 tokens) and are enforced in code.
+      # The model pin is optional; an empty value falls back to sarvam-105b.
+      SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
+      SARVAM_MODEL: ${{ vars.SARVAM_MODEL }}
       HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
       # Read-only GitHub API access (60 req/h anonymous -> 5000/h authenticated).
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -63,7 +77,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.lock
 
-      - name: Verify configuration
+      # Blocking on the checks a run cannot survive: database reachability and
+      # pending migrations. A broken configuration must stop the run instead of
+      # producing a "successful" deterministic-only cycle.
+      - name: Verify database configuration (blocking)
+        run: python -m ai_radar doctor --database-only
+
+      # Advisory: provider/Telegram/Drive reachability. A missing optional key is
+      # WARN, not a reason to skip the run.
+      - name: Verify integrations (advisory)
         run: python -m ai_radar doctor
         continue-on-error: true
 
@@ -81,3 +103,15 @@ jobs:
           echo "### AI Radar research run" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "Event: \`${{ github.event_name }}\` · commit \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # Visible failure signal. The URL is a credential (anyone holding it can
+      # send /fail and /success), so it is never echoed - only used.
+      - name: Signal failure to the external monitor
+        if: failure()
+        continue-on-error: true
+        env:
+          HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
+        run: |
+          if [ -n "${HEALTHCHECKS_PING_URL}" ]; then
+            curl -fsS --max-time 10 --retry 2 "${HEALTHCHECKS_PING_URL%/}/fail" > /dev/null || true
+          fi

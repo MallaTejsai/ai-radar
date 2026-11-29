@@ -271,18 +271,32 @@ async def test_existing_identities_matches_keys_and_fingerprints(repo):
 
 
 async def test_workflow_run_lifecycle(repo):
+    """A run counts as successful only once it is actually marked finished.
+
+    The previous assertion pair contradicted itself: it required
+    ``last_successful_run()`` to be non-null while the run's stored status was still
+    ``running``, which that query excludes by design. A crashed run must never look
+    successful, so the unfinished state is asserted explicitly here.
+    """
+    from ai_radar.models.core import RunStatus
     from ai_radar.models.run import RunReport
 
     report = RunReport(run_id="run-1", started_at=utcnow(), trigger="test")
     await repo.start_run(report)
+
+    # Started but never finished: not a success, and visible as in-flight.
+    assert await repo.last_successful_run() is None
+    run_id, status = await repo.last_run_status()
+    assert (run_id, status) == ("run-1", "running")
+
     report.finished_at = utcnow()
     report.persisted_new = 3
+    report.status = RunStatus.COMPLETED
     await repo.finish_run(report)
 
     assert await repo.last_successful_run() is not None
     run_id, status = await repo.last_run_status()
-    assert run_id == "run-1"
-    assert status == "running"  # RunReport.status stays "running" unless set
+    assert (run_id, status) == ("run-1", "completed")
 
     runs = await repo.recent_run_starts(hours=1)
     assert len(runs) == 1

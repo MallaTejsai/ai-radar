@@ -32,12 +32,28 @@ class RunReport(BaseModel):
     verified: int = 0
     discarded_low_confidence: int = 0
     discarded_unverified: int = 0
+    #: Explicit reason -> count for every candidate the run rejected. A counter
+    #: alone cannot explain *why* a paid analysis never reached the database.
+    discard_reasons: dict[str, int] = Field(default_factory=dict)
     qualified: int = 0
     persisted_new: int = 0
     persisted_updated: int = 0
     alerts_sent: int = 0
     ai_provider_counts: dict[str, int] = Field(default_factory=dict)
     ai_errors: int = 0
+    #: Real outbound provider requests (successes + failures). Cache hits, local
+    #: budget rejections and cooldown skips are deliberately excluded.
+    ai_attempts: int = 0
+    #: Analyses served from the cache: no provider was called at all.
+    ai_cache_hits: int = 0
+    #: Requests rejected locally before any HTTP call (per-run caps, budgets).
+    ai_local_rejections: dict[str, int] = Field(default_factory=dict)
+    #: Providers not called because they were cooling down or disabled.
+    ai_skipped: dict[str, int] = Field(default_factory=dict)
+    #: Deterministic fallback -> count, keyed by the explicit reason string.
+    ai_fallback_reasons: dict[str, int] = Field(default_factory=dict)
+    #: Last observed breaker reason per provider (``freeai=local_budget`` etc.).
+    ai_disabled_reasons: dict[str, str] = Field(default_factory=dict)
     checkpoints_advanced: int = 0
     errors: list[str] = Field(default_factory=list)
     duration_seconds: float = 0.0
@@ -45,6 +61,10 @@ class RunReport(BaseModel):
     def add_error(self, message: str) -> None:
         if len(self.errors) < 50:
             self.errors.append(message[:400])
+
+    def record_discard(self, reason: str) -> None:
+        """Count one discarded candidate under an explicit, stable reason."""
+        self.discard_reasons[reason] = self.discard_reasons.get(reason, 0) + 1
 
 
 class HeartbeatSnapshot(BaseModel):

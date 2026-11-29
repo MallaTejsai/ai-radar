@@ -22,6 +22,17 @@ MAX_MESSAGE_LENGTH = 3800
 
 PRIORITY_ICON = {"5/5": "🔥", "4/5": "⭐", "3/5": "📋", "2/5": "📄", "1/5": "⚪"}
 
+#: The mission asks every alert to answer "is it available?". The verifier
+#: already records that answer per artefact; without this mapping the value was
+#: collected, stored and then never shown, so the alert silently omitted one of
+#: its required outputs.
+AVAILABILITY_LABEL = {
+    "CONFIRMED": "Available",
+    "PARTIAL": "Availability unconfirmed",
+    "DISPROVED": "Not reachable",
+    "INSUFFICIENT": "Availability not stated",
+}
+
 PRICING_LABEL = {
     "FREE": "Free",
     "FREE_TIER": "Free tier",
@@ -131,6 +142,15 @@ def build_alert_message(
     lines.append(f"<b>Pricing / licence</b> {esc(pricing_text)}")
     if pricing == "UNVERIFIED":
         lines.append("<i>No pricing statement was found in the collected evidence.</i>")
+
+    verification = row.get("verification") or {}
+    availability = str(verification.get("availability_check") or "INSUFFICIENT")
+    lines.append(
+        f"<b>Availability</b> {esc(AVAILABILITY_LABEL.get(availability, availability))}"
+    )
+    license_note = str(analysis.get("license_note") or "").strip()
+    if license_note:
+        lines.append(f"<b>Licence</b> {esc(truncate(license_note, 140))}")
 
     lines.append(f"<b>Published</b> {esc(_iso_date(row.get('published_at')))}")
 

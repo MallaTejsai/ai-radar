@@ -23,7 +23,15 @@ import yaml
 from psycopg.errors import UndefinedTable
 
 from .collectors import collect_all
-from .intelligence import FreeAIProvider, GeminiProvider, GroqProvider, IntelligenceEngine, ProviderError
+from .intelligence import (
+    FreeAIProvider,
+    GeminiProvider,
+    GrokProvider,
+    GroqProvider,
+    IntelligenceEngine,
+    ProviderError,
+    SarvamProvider,
+)
 from .models.core import Provider, RunStatus
 from .notifications import DeliveryDispatcher, TelegramClient, TelegramError
 from .operations import (
@@ -35,7 +43,9 @@ from .operations import (
     MaintenanceService,
     ResearchPipeline,
     RestoreError,
+    RestoreRehearsal,
     RestoreService,
+    cleanup_rehearsal,
     verify_only,
 )
 from .reporting import DigestBuilder
@@ -81,17 +91,25 @@ class AppContext:
 def _freeai_usage_lookup(
     repo: Repository | None,
 ) -> Callable[[], Awaitable[int]] | None:
-    """Build the free.ai rolling-budget lookup, with the provider bound.
-
-    ``Repository.provider_tokens_last_24h`` takes a provider name. Passing the
-    bound method straight through gave the router a zero-argument callable that
-    raised ``TypeError`` on every call, so free.ai was disabled for the whole run
-    and every analysis silently fell back to the deterministic provider. Binding
-    ``Provider.FREEAI`` here is what makes the daily token budget real.
-    """
     if repo is None:
         return None
     return functools.partial(repo.provider_tokens_last_24h, Provider.FREEAI.value)
+
+
+def _xai_usage_lookup(
+    repo: Repository | None,
+) -> Callable[[], Awaitable[int]] | None:
+    if repo is None:
+        return None
+    return functools.partial(repo.provider_tokens_last_24h, Provider.GROK.value)
+
+
+def _sarvam_usage_lookup(
+    repo: Repository | None,
+) -> Callable[[], Awaitable[int]] | None:
+    if repo is None:
+        return None
+    return functools.partial(repo.provider_tokens_last_24h, Provider.SARVAM.value)
 
 
 def _staging_settings(config: AppConfig) -> Settings:
@@ -157,6 +175,8 @@ async def build_context(
             cache=repo,
             metrics=repo,
             freeai_usage_lookup=_freeai_usage_lookup(repo),
+            xai_usage_lookup=_xai_usage_lookup(repo),
+            sarvam_usage_lookup=_sarvam_usage_lookup(repo),
         )
         verifier = EvidenceVerifier(http, config.scoring.signals)
 
@@ -170,6 +190,7 @@ async def build_context(
                     key.value: value.display_name for key, value in config.categories.categories.items()
                 },
                 max_per_run=config.max_alerts_per_run,
+                alert_max_age_hours=config.alert_max_age_hours,
             )
 
         heartbeat = (
@@ -287,12 +308,18 @@ async def cmd_digest(config: AppConfig, args: argparse.Namespace) -> int:
 async def cmd_backup(config: AppConfig, args: argparse.Namespace) -> int:
     async with build_context(config) as ctx:
         assert ctx.repo is not None
+        service = BackupService(ctx.repo, ctx.drive)
+        if args.local_dir:
+            # Exercisable without Google OAuth: export, write, re-read, hash.
+            manifest = await service.run_local(Path(args.local_dir))
+            print(json.dumps(manifest.model_dump(mode="json"), indent=2))
+            return EXIT_OK
         if ctx.drive is None or not ctx.drive.configured:
             raise PreconditionError(
                 "Google Drive is not configured (GOOGLE_OAUTH_CLIENT_ID / "
-                "GOOGLE_OAUTH_CLIENT_SECRET / GOOGLE_OAUTH_REFRESH_TOKEN)"
+                "GOOGLE_OAUTH_CLIENT_SECRET / GOOGLE_OAUTH_REFRESH_TOKEN). "
+                "Use --local-dir for an offline export that still verifies."
             )
-        service = BackupService(ctx.repo, ctx.drive)
         manifest = await service.run(retention=args.retention)
         print(json.dumps(manifest.model_dump(mode="json"), indent=2))
         return EXIT_OK
@@ -300,11 +327,35 @@ async def cmd_backup(config: AppConfig, args: argparse.Namespace) -> int:
 
 async def cmd_restore(config: AppConfig, args: argparse.Namespace) -> int:
     async with build_context(config, need_db=False) as ctx:
+        if args.cleanup:
+            # Dropping the rehearsal schema needs no Drive grant: it is the
+            # workflow's `if: always()` step, so it must run even after a failure.
+            result = await cleanup_rehearsal(
+                args.target_dsn or config.settings.rehearsal_database_url,
+                production_dsn=config.settings.database_url,
+                staging_dsn=config.settings.ai_radar_staging_database_url,
+            )
+            print(json.dumps(result, indent=2))
+            return EXIT_OK
         if ctx.drive is None or not ctx.drive.configured:
             raise PreconditionError(
                 "Google Drive is not configured (GOOGLE_OAUTH_CLIENT_ID / "
                 "GOOGLE_OAUTH_CLIENT_SECRET / GOOGLE_OAUTH_REFRESH_TOKEN)"
             )
+        if args.rehearsal:
+            # Strict rehearsal: throwaway local database only, verified checksum,
+            # schema check, row/FK/query checks, then the schema is wiped.
+            rehearsal = RestoreRehearsal(
+                ctx.drive,
+                production_dsn=config.settings.database_url,
+                staging_dsn=config.settings.ai_radar_staging_database_url,
+            )
+            result = await rehearsal.run(
+                target_dsn=args.target_dsn or config.settings.rehearsal_database_url,
+                file_id=args.file_id,
+            )
+            print(json.dumps(result, indent=2))
+            return EXIT_OK
         target = args.target_dsn or config.settings.restore_database_url
         if args.verify_only:
             result = await verify_only(
@@ -512,7 +563,7 @@ async def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
         True,
         f"{len(config.sources.sources)} sources, {len(config.categories.categories)} categories, "
         f"confidence threshold {config.confidence_threshold:.2f} "
-        f"({'calibrated' if config.calibration.calibrated else 'default'})",
+        f"({'calibrated on a labelled sample' if config.calibration.calibrated else 'seed value, not calibrated'})",
     )
 
     problems = config.sources.validate_registry()
@@ -591,20 +642,48 @@ async def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
                 settings.groq_api_key,
                 lambda http, key: GroqProvider(http, key, pinned_model=settings.groq_model),
             ),
+            (
+                "Grok",
+                settings.xai_api_key,
+                lambda http, key: GrokProvider(
+                    http,
+                    key,
+                    model=settings.xai_model,
+                    base_url=settings.xai_base_url,
+                    max_output_tokens=settings.xai_max_output_tokens,
+                    daily_token_budget=settings.xai_daily_token_budget,
+                    max_calls_per_run=settings.xai_max_calls_per_run,
+                ),
+            ),
         )
         for label, key, factory in factories:
             if not key:
-                record(label, False, "API key not set", blocking=False)
+                # Optional provider: an absent key is a WARN, never fatal.
+                record(label, False, "API key not set (optional provider)", blocking=False)
                 continue
             provider = factory(ctx.http, key)
             try:
                 model = await provider.resolve_model()
-                record(label, True, f"reachable, resolved model {model}")
+                record(label, True, f"reachable, resolved model {model}", blocking=False)
             except ProviderError as exc:
                 record(label, False, f"{exc.kind}: {exc}", blocking=False)
 
+        # Sarvam has no model-discovery endpoint, and it is a paid provider: the
+        # health check must confirm configuration only, never spend a call.
+        if not settings.sarvam_api_key:
+            record("Sarvam", False, "API key not set (optional provider)", blocking=False)
+        else:
+            sarvam = SarvamProvider(ctx.http, settings.sarvam_api_key, model=settings.sarvam_model)
+            model = await sarvam.resolve_model()  # offline: no HTTP request
+            record(
+                "Sarvam",
+                True,
+                f"key configured; model {model} (no discovery endpoint, no request made)",
+                blocking=False,
+            )
+
         # Telegram
-        if settings.ai_radar_staging:
+        if settings.ai_radar_staging and not settings.ai_radar_staging_allow_telegram:
             record(
                 "telegram",
                 True,
@@ -692,12 +771,43 @@ def build_parser() -> argparse.ArgumentParser:
 
     backup = sub.add_parser("backup", help="export, upload and verify a backup")
     backup.add_argument("--retention", type=int, default=12)
+    backup.add_argument(
+        "--local-dir",
+        default="",
+        help="write and verify the backup locally instead of uploading to Drive",
+    )
     backup.set_defaults(func=cmd_backup)
 
     restore = sub.add_parser("restore", help="restore or verify a backup")
     restore.add_argument("--file-id", default=None)
     restore.add_argument("--target-dsn", default=None)
-    restore.add_argument("--verify-only", action="store_true")
+    # One mode at a time: --cleanup must never be silently combined with a run that
+    # also writes rows, and --verify-only must not fall through to a real restore.
+    mode = restore.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="check the archive's checksums without writing to any database",
+    )
+    mode.add_argument(
+        "--rehearsal",
+        action="store_true",
+        help=(
+            "strict rehearsal into REHEARSAL_DATABASE_URL (or --target-dsn), which "
+            "must already exist and be a dedicated disposable database: verify the "
+            "checksum, schema, tables, row counts, keys and queries, then drop the "
+            "public schema"
+        ),
+    )
+    mode.add_argument(
+        "--cleanup",
+        action="store_true",
+        help=(
+            "drop the entire public schema of the rehearsal database and recreate "
+            "it empty; refuses a database that is not a dedicated disposable target "
+            "or that holds tables outside this application's schema"
+        ),
+    )
     restore.set_defaults(func=cmd_restore)
 
     maintenance = sub.add_parser("maintenance", help="health check, pruning, quota report")

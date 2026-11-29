@@ -97,6 +97,8 @@ class Provider(StrEnum):
     FREEAI = "freeai"
     GEMINI = "gemini"
     GROQ = "groq"
+    GROK = "grok"
+    SARVAM = "sarvam"
     DETERMINISTIC = "deterministic"
 
 

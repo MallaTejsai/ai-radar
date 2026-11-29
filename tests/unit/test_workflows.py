@@ -86,6 +86,7 @@ def test_research_workflow_supplies_the_provider_secrets():
         "FREEAI_API_KEY",
         "GEMINI_API_KEY",
         "GROQ_API_KEY",
+        "SARVAM_API_KEY",
         "HEALTHCHECKS_PING_URL",
         "GITHUB_TOKEN",
     ):
@@ -150,3 +151,134 @@ def test_no_scheduled_job_runs_the_destructive_suite():
     for name in SCHEDULED:
         text = (WORKFLOW_DIR / name).read_text(encoding="utf-8")
         assert "pytest" not in text, f"{name} runs tests in production"
+
+
+# --------------------------------------------------- production migration gate
+def test_ordinary_ci_never_applies_a_migration():
+    # A push to main must not be able to change the production schema.
+    for name in ("tests.yml", *SCHEDULED):
+        text = (WORKFLOW_DIR / name).read_text(encoding="utf-8")
+        assert "python -m ai_radar migrate" not in text, f"{name} migrates automatically"
+    assert "migrations" not in _jobs(_load("tests.yml"))
+
+
+def test_ordinary_ci_has_no_database_credential():
+    """CI must not be able to reach production, even by accident."""
+    for job_name, job in _jobs(_load("tests.yml")).items():
+        assert "DATABASE_URL" not in (job.get("env") or {}), job_name
+        for step in job.get("steps") or []:
+            step_env = str(step.get("env") or {})
+            assert "secrets." not in step_env, f"{job_name} exposes a secret"
+            assert "DATABASE_URL" not in step_env, job_name
+
+
+def test_only_a_manual_approval_gated_workflow_can_migrate():
+    data = _load("migrate-production.yml")
+    assert set(_triggers(data)) == {"workflow_dispatch"}
+    job = _jobs(data)["migrate"]
+    # GitHub Environments provide the required-reviewer gate.
+    assert job["environment"] == "production"
+    # And the run still requires a typed confirmation.
+    assert "inputs.confirm" in str(job["if"])
+
+
+def test_production_migration_takes_a_verified_backup_first():
+    job = _jobs(_load("migrate-production.yml"))["migrate"]
+    runs = [str(step.get("run", "")) for step in job["steps"]]
+    backup_at = next(i for i, run in enumerate(runs) if "ai_radar backup" in run)
+    migrate_at = next(i for i, run in enumerate(runs) if "ai_radar migrate" in run)
+    assert backup_at < migrate_at
+    # The backup step must be able to upload and therefore must fail when Drive
+    # credentials are absent.
+    env = job["env"]
+    for name in (
+        "GOOGLE_OAUTH_CLIENT_ID",
+        "GOOGLE_OAUTH_CLIENT_SECRET",
+        "GOOGLE_OAUTH_REFRESH_TOKEN",
+    ):
+        assert env.get(name) == f"${{{{ secrets.{name} }}}}", name
+
+
+def test_production_migration_does_not_echo_its_credential():
+    text = (WORKFLOW_DIR / "migrate-production.yml").read_text(encoding="utf-8")
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("echo", "- echo", "printf")):
+            # Naming the variable is fine; interpolating its value is not.
+            assert "secrets." not in stripped and "${{ " not in stripped
+
+
+# ---------------------------------------------------------- failure visibility
+@pytest.mark.parametrize("name", SCHEDULED)
+def test_scheduled_workflows_signal_a_failure(name: str):
+    steps = [
+        step
+        for job in _jobs(_load(name)).values()
+        for step in (job.get("steps") or [])
+    ]
+    failure_steps = [step for step in steps if "failure()" in str(step.get("if") or "")]
+    assert failure_steps, f"{name} fails silently"
+    assert any(
+        "HEALTHCHECKS_PING_URL" in (step.get("env") or {}) for step in failure_steps
+    ), f"{name} has no monitor to signal"
+    # The URL can disable monitoring, so it must never be printed.
+    for step in failure_steps:
+        assert "echo" not in str(step.get("run", ""))
+
+
+def test_research_blocks_on_database_health_instead_of_advising():
+    steps = _jobs(_load("research.yml"))["research"]["steps"]
+    blocking = [
+        step for step in steps if "doctor --database-only" in str(step.get("run") or "")
+    ]
+    assert blocking, "research.yml must gate on the database checks"
+    assert all(step.get("continue-on-error") is not True for step in blocking)
+
+
+# ------------------------------------------------ supply-chain entitlement
+def test_dependency_review_runs_only_on_a_public_repository():
+    # GitHub serves the dependency-review API to public repositories only, plus
+    # private ones licensed for GitHub Advanced Security. Without the licence the
+    # action exits 403 regardless of token scope, so the gate is visibility.
+    job = _jobs(_load("tests.yml"))["dependency-review"]
+    condition = " ".join(str(job.get("if") or "").split())
+    assert "github.event_name == 'pull_request'" in condition
+    assert "github.event.repository.visibility == 'public'" in condition
+    # A negated test would run the job on exactly the repositories that 403.
+    assert "private" not in condition
+
+
+def test_dependency_review_has_the_minimum_permissions():
+    data = _load("tests.yml")
+    permissions = _jobs(data)["dependency-review"].get("permissions") or {}
+    assert permissions.get("contents") == "read"
+    assert permissions.get("pull-requests") == "read"
+    assert "write" not in str(permissions)
+    # Reading pull requests must not leak into the workflow-wide grant.
+    assert "pull-requests" not in (data.get("permissions") or {})
+
+
+def test_dependency_review_does_not_comment_without_write_permission():
+    steps = _jobs(_load("tests.yml"))["dependency-review"]["steps"]
+    review = [s for s in steps if "dependency-review-action" in str(s.get("uses") or "")]
+    assert review, "the dependency-review action is missing"
+    options = review[0].get("with") or {}
+    # Commenting needs `pull-requests: write`; this job is read-only by design.
+    assert options.get("comment-summary-in-pr") == "never"
+    assert options.get("fail-on-severity") == "high"
+
+
+def test_unsupported_dependency_review_cannot_fail_other_jobs():
+    jobs = _jobs(_load("tests.yml"))
+    # The skip must be a job-level `if`; muting the job would also hide real
+    # findings once the repository is public.
+    assert jobs["dependency-review"].get("continue-on-error") is not True
+    for name, job in jobs.items():
+        if name == "dependency-review":
+            continue
+        needs = job.get("needs") or []
+        needs = [needs] if isinstance(needs, str) else list(needs)
+        assert "dependency-review" not in needs, f"{name} depends on the review job"
+    # Private-repository coverage stays active and unconditional.
+    for name in ("test", "secret-scan", "dependency-audit"):
+        assert "if" not in jobs[name], f"{name} must run regardless of visibility"

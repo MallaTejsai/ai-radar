@@ -1,8 +1,8 @@
 name: digest
 
 # 22:35 IST = 17:05 UTC. Deliberately 35 minutes after the final research run
-# (22:30 IST) so the digest always covers a completed day. A 22:00 IST digest
-# would run before the last research pass - see config/settings.yaml.
+# (22:00 IST) so the digest always covers a completed day. A 22:00 IST digest
+# would race the last research pass - see config/settings.yaml.
 on:
   schedule:
     - cron: "5 17 * * *"
@@ -51,4 +51,15 @@ jobs:
             python -m ai_radar digest --dry-run
           else
             python -m ai_radar digest
+          fi
+
+      # Visible failure signal; the ping URL is never echoed.
+      - name: Signal failure to the external monitor
+        if: failure()
+        continue-on-error: true
+        env:
+          HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
+        run: |
+          if [ -n "${HEALTHCHECKS_PING_URL}" ]; then
+            curl -fsS --max-time 10 --retry 2 "${HEALTHCHECKS_PING_URL%/}/fail" > /dev/null || true
           fi

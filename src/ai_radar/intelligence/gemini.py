@@ -16,7 +16,7 @@ import time
 from ..models.analysis import AnalysisPayload
 from ..models.core import Provider
 from ..utils.logging import get_logger
-from ..utils.net import FetchError, SafeHttpClient
+from ..utils.net import FetchError, JsonResponse, SafeHttpClient
 from .base import ProviderCall, ProviderError
 from .prompts import SYSTEM_PROMPT
 
@@ -36,6 +36,68 @@ PREFERRED_MODELS: tuple[str, ...] = (
 
 MAX_OUTPUT_TOKENS = 800
 MODEL_CACHE_SECONDS = 6 * 60 * 60
+
+
+def _parse_retry_delay(data: object) -> float | None:
+    """Extract ``RetryInfo.retryDelay`` (e.g. ``"26s"``) from a 429 body."""
+    if not isinstance(data, dict):
+        return None
+    error = data.get("error")
+    details = error.get("details") if isinstance(error, dict) else None
+    if not isinstance(details, list):
+        return None
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        value = detail.get("retryDelay")
+        if not isinstance(value, str):
+            continue
+        raw = value.strip().lower()
+        if raw.endswith("s"):
+            raw = raw[:-1]
+        try:
+            seconds = float(raw)
+        except ValueError:
+            continue
+        if seconds >= 0:
+            return seconds
+    return None
+
+
+def _is_daily_quota(data: object) -> bool:
+    """True when a 429 names a per-day quota rather than a per-minute one.
+
+    Gemini reports both as HTTP 429 ``RESOURCE_EXHAUSTED``; only the violation
+    ``quotaId`` / ``quotaMetric`` distinguishes them (``...PerDay...`` vs
+    ``...PerMinute...``). A daily limit cannot recover inside one run, so it is
+    classified as ``quota`` and the provider is disabled instead of cooled down.
+    """
+    if not isinstance(data, dict):
+        return False
+    try:
+        text = json.dumps(data).lower()
+    except (TypeError, ValueError):
+        return False
+    return any(token in text for token in ("perday", "per_day", "per day", "daily"))
+
+
+def _classify_429(response: JsonResponse) -> ProviderError:
+    retry_after = response.retry_after
+    if retry_after is None:
+        retry_after = _parse_retry_delay(response.data)
+    if _is_daily_quota(response.data):
+        return ProviderError(
+            "Gemini daily quota exhausted (429)",
+            kind="quota",
+            retry_after=retry_after,
+            status=429,
+        )
+    return ProviderError(
+        "Gemini rate limited (429)",
+        kind="rate_limit",
+        retry_after=retry_after,
+        status=429,
+    )
 
 
 class GeminiProvider:
@@ -74,7 +136,44 @@ class GeminiProvider:
         try:
             response = await self._client.get(url, headers={"x-goog-api-key": self._api_key})
         except FetchError as exc:
+            if exc.status == 429:
+                raise ProviderError(
+                    "Gemini rate limited during model discovery (429)",
+                    kind="rate_limit",
+                    retry_after=exc.retry_after,
+                    status=429,
+                ) from exc
             raise ProviderError(f"model discovery failed: {exc}", kind="unavailable") from exc
+
+        # Status first: parsing the catalogue of an error body produced an empty
+        # model list, which used to be reported as an invalid key. A transient
+        # 429/5xx must never look like an authentication problem.
+        if response.status in (401, 403):
+            raise ProviderError(f"Gemini rejected the API key ({response.status})", kind="auth")
+        if response.status == 429:
+            try:
+                error_body = json.loads(response.text)
+            except json.JSONDecodeError:
+                error_body = None
+            retry_after = response.retry_after
+            if retry_after is None:
+                retry_after = _parse_retry_delay(error_body)
+            kind = "quota" if _is_daily_quota(error_body) else "rate_limit"
+            raise ProviderError(
+                f"Gemini {kind} during model discovery (429)",
+                kind=kind,
+                retry_after=retry_after,
+                status=429,
+            )
+        if response.status >= 500:
+            raise ProviderError(
+                f"Gemini upstream error {response.status} during model discovery",
+                kind="unavailable",
+            )
+        if response.status != 200:
+            raise ProviderError(
+                f"Gemini returned HTTP {response.status} for /models", kind="unavailable"
+            )
 
         try:
             data = json.loads(response.text)
@@ -135,11 +234,7 @@ class GeminiProvider:
             raise ProviderError(str(exc), kind="unavailable") from exc
 
         if response.status == 429:
-            raise ProviderError(
-                "Gemini quota exhausted (429)",
-                kind="rate_limit",
-                retry_after=response.retry_after,
-            )
+            raise _classify_429(response)
         if response.status in (401, 403):
             raise ProviderError(f"Gemini rejected the API key ({response.status})", kind="auth")
         if response.status >= 500:

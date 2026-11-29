@@ -111,6 +111,13 @@ class ResearchPipeline:
                 logger.warning("pipeline_skipped_locked", run_id=run_id)
                 return report
 
+            # Holding the advisory lock proves no other run is live, so any other
+            # ``running`` row is a crash. Closing it keeps "latest run" honest and
+            # lets the recovery planner see the real gap.
+            abandoned = await self.repo.abandon_stale_runs(exclude_run_id=run_id)
+            if abandoned:
+                logger.warning("abandoned_runs_closed", count=abandoned)
+
             await self.repo.start_run(report)
             try:
                 await self._execute(report)
@@ -229,25 +236,31 @@ class ResearchPipeline:
             report.status = RunStatus.DEGRADED
             return
 
-        # 7. AI ANALYSIS -----------------------------------------------------
-        analysed = await self._analyse(candidates, report)
-
-        # 8. CONFIDENCE CHECK (discard completely) ---------------------------
+        # 7. CONFIDENCE CHECK (discard completely, and before spending money) --
+        # Confidence is fully determined by verification, so filtering here
+        # loses no information. Analysing first meant a paid provider could be
+        # called for a candidate that was guaranteed to be thrown away, and the
+        # paid result then had no discovery row to be attributed to.
         threshold = cfg.confidence_threshold
-        survivors: list[Candidate] = []
-        for candidate in analysed:
-            if candidate.verification.confidence.total < threshold:
-                counts.low_confidence += 1
-                logger.info(
-                    "discovery_discarded_low_confidence",
-                    key=candidate.entry.canonical_key,
-                    confidence=candidate.verification.confidence.total,
-                    threshold=threshold,
-                )
-                continue
-            survivors.append(candidate)
+        candidates = [
+            candidate
+            for candidate in candidates
+            if self._passes_confidence(candidate, threshold, counts, report)
+        ]
         report.discarded_low_confidence = counts.low_confidence
         report.discarded_unverified = counts.unverified
+        if not candidates:
+            await self._advance_checkpoints(report, results)
+            await self._queue_and_dispatch(report)
+            report.status = RunStatus.COMPLETED
+            return
+
+        # 8. AI ANALYSIS -----------------------------------------------------
+        analysed = await self._analyse(candidates, report)
+        survivors = [candidate for candidate in analysed if candidate.analysis is not None]
+        for candidate in analysed:
+            if candidate.analysis is None:
+                report.record_discard("analysis_failed")
 
         # 9. PRIORITY SCORING ------------------------------------------------
         for candidate in survivors:
@@ -279,6 +292,12 @@ class ResearchPipeline:
         )
         report.ai_provider_counts = dict(self.engine.stats.by_provider)
         report.ai_errors = sum(self.engine.stats.errors.values())
+        report.ai_attempts = self.engine.stats.attempts
+        report.ai_cache_hits = self.engine.stats.cache_hits
+        report.ai_local_rejections = dict(self.engine.stats.local_rejections)
+        report.ai_skipped = dict(self.engine.stats.skipped)
+        report.ai_fallback_reasons = dict(self.engine.stats.fallback_reasons)
+        report.ai_disabled_reasons = dict(self.engine.stats.disabled)
 
     # ------------------------------------------------------------------ helpers
     async def _drop_known(
@@ -333,14 +352,36 @@ class ResearchPipeline:
                 )
         return candidates
 
+    def _passes_confidence(
+        self,
+        candidate: Candidate,
+        threshold: float,
+        counts: _StageCounts,
+        report: RunReport,
+    ) -> bool:
+        if candidate.verification.confidence.total >= threshold:
+            return True
+        counts.low_confidence += 1
+        report.record_discard("low_confidence")
+        logger.info(
+            "discovery_discarded_low_confidence",
+            key=candidate.entry.canonical_key,
+            confidence=candidate.verification.confidence.total,
+            threshold=threshold,
+        )
+        return False
+
     async def _analyse(self, candidates: list[Candidate], report: RunReport) -> list[Candidate]:
-        cap = self.config.settings.max_analyses_per_run
+        cap = self.config.max_analyses_per_run
         epoch = datetime.min.replace(tzinfo=timezone.utc)
         ordered = sorted(
             candidates, key=lambda item: item.entry.published_at or epoch, reverse=True
         )
         selected = ordered[:cap]
         if len(ordered) > cap:
+            skipped = len(ordered) - cap
+            for _ in range(skipped):
+                report.record_discard("analysis_cap")
             logger.warning(
                 "analysis_cap_reached",
                 eligible=len(ordered),
@@ -409,13 +450,21 @@ class ResearchPipeline:
                 analysis=candidate.analysis.payload if candidate.analysis else None,
             )
             try:
+                # ``analysis`` is passed through verbatim, so a successful paid
+                # result keeps its provider attribution in ``analysis_results``.
                 discovery_id, created = await self.repo.upsert_discovery(
                     record, candidate.analysis
                 )
             except Exception as exc:  # noqa: BLE001 - one bad row must not lose the batch
                 all_ok = False
+                report.record_discard("persist_failed")
                 report.add_error(f"persist failed for {entry.canonical_key}: {exc}")
-                logger.error("discovery_persist_failed", key=entry.canonical_key, error=str(exc))
+                logger.error(
+                    "discovery_persist_failed",
+                    key=entry.canonical_key,
+                    provider=candidate.analysis.provider.value if candidate.analysis else None,
+                    error=str(exc),
+                )
                 continue
 
             counts.per_source_persisted[entry.source_id] = (
@@ -432,6 +481,7 @@ class ResearchPipeline:
                 continue
             age = age_days(entry.published_at)
             if age is not None and age > (cfg.alert_max_age_hours / 24.0):
+                report.record_discard("stale_alert")
                 logger.info(
                     "alert_suppressed_stale",
                     key=entry.canonical_key,
@@ -461,19 +511,39 @@ class ResearchPipeline:
                 report.add_error(f"checkpoint update failed for {source_id}: {exc}")
 
     async def _queue_and_dispatch(self, report: RunReport) -> None:
+        """Drain up to the configured cap, one claim at a time.
+
+        A single ``dispatch(limit=cap)`` used to claim ``cap`` rows and then stop
+        at the first failure, and a backlog therefore drained one alert per run
+        instead of ``cap``. One-at-a-time keeps each claim/decision atomic while
+        still emitting up to ``cap`` messages per run.
+        """
         if self.dispatcher is None:
             return
-        outcome = await self.dispatcher.dispatch(limit=self.config.max_alerts_per_run)
-        report.alerts_sent = outcome.sent
-        if outcome.unknown:
+        cap = self.config.max_alerts_per_run
+        sent = retry_wait = unknown = deferred = skipped = 0
+        for _ in range(cap):
+            outcome = await self.dispatcher.dispatch(limit=1)
+            sent += outcome.sent
+            retry_wait += outcome.retry_wait
+            unknown += outcome.unknown
+            deferred += outcome.deferred
+            skipped += outcome.skipped_rate_limited
+            # Nothing dispatchable left, or the run has to stop to avoid a
+            # duplicate / a rate-limit pile-on.
+            if outcome.sent == 0 or outcome.unknown or outcome.deferred or outcome.retry_wait or outcome.skipped_rate_limited:
+                break
+        report.alerts_sent = sent
+        if unknown:
             report.add_error(
-                f"{outcome.unknown} delivery attempt(s) had an unknown outcome and are not retried"
+                f"{unknown} delivery attempt(s) had an unknown outcome and are not retried"
             )
             report.status = RunStatus.DEGRADED
         logger.info(
             "dispatch_complete",
-            sent=outcome.sent,
-            retry=outcome.retry_wait,
-            unknown=outcome.unknown,
-            deferred=outcome.deferred,
+            sent=sent,
+            retry=retry_wait,
+            unknown=unknown,
+            deferred=deferred,
+            skipped_rate_limited=skipped,
         )

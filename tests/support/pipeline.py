@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+
 import httpx
 
 from ai_radar.intelligence import IntelligenceEngine
@@ -56,8 +59,12 @@ def feed(
     title: str = "Introducing Model X, a new model",
     url: str = "https://example.com/model-x",
     summary: str = "A new model with a free tier and long context support.",
-    date: str = "Mon, 23 Nov 2026 06:00:00 GMT",
+    date: str | None = None,
 ) -> str:
+    # Relative to now, not a literal: a fixed pubDate silently becomes "stale"
+    # two days later and the alert assertions start failing for a clock reason.
+    if date is None:
+        date = format_datetime(datetime.now(timezone.utc) - timedelta(hours=2), usegmt=True)
     return FEED_TEMPLATE.format(title=title, url=url, summary=summary, date=date)
 
 

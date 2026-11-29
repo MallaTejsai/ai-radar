@@ -86,6 +86,22 @@ class Settings(BaseSettings):
     freeai_max_output_tokens: int = Field(default=800, ge=100, le=2_000)
     gemini_api_key: str = ""
     groq_api_key: str = ""
+    #: xAI Grok (OpenAI-compatible). PAID provider: every call incurs cost.
+    #: Disabled unless XAI_API_KEY is set AND the owner approves usage.
+    xai_api_key: str = ""
+    xai_model: str = ""
+    xai_base_url: str = "https://api.x.ai"
+    xai_daily_token_budget: int = Field(default=5_000, ge=100, le=1_000_000)
+    xai_max_calls_per_run: int = Field(default=1, ge=1, le=5)
+    xai_max_output_tokens: int = Field(default=800, ge=100, le=2_000)
+
+    #: Sarvam AI (OpenAI-compatible chat). Paid (credits).
+    sarvam_api_key: str = ""
+    sarvam_model: str = "sarvam-105b"
+    sarvam_base_url: str = "https://api.sarvam.ai"
+    sarvam_daily_token_budget: int = Field(default=5_000, ge=100, le=1_000_000)
+    sarvam_max_calls_per_run: int = Field(default=1, ge=1, le=5)
+    sarvam_max_output_tokens: int = Field(default=800, ge=100, le=2_000)
     #: Optional model pins. Empty means "resolve from the live API" (recommended).
     gemini_model: str = ""
     groq_model: str = ""
@@ -100,6 +116,9 @@ class Settings(BaseSettings):
     google_oauth_refresh_token: str = ""
     google_drive_folder_id: str = ""
     restore_database_url: str = ""
+    #: Throwaway database used only by the restore rehearsal. Never a production or
+    #: staging endpoint: the rehearsal target guard refuses remote hosts.
+    rehearsal_database_url: str = ""
 
     # --- staging safety mode ---
     #: ``AI_RADAR_STAGING=1`` validates the whole pipeline against a disposable
@@ -110,6 +129,11 @@ class Settings(BaseSettings):
     #: Dedicated staging DSN. Deliberately NOT ``DATABASE_URL``: staging mode never
     #: reads the production URL, so it cannot fall back to it.
     ai_radar_staging_database_url: str = ""
+    #: Explicit opt-in to allow Telegram delivery during a staging run. Staging
+    #: database isolation remains mandatory; this only un-blanks the already
+    #: verified bot token/chat id so the existing DeliveryDispatcher can send at
+    #: most one real alert. Never enables any other external integration.
+    ai_radar_staging_allow_telegram: bool = False
 
     # --- runtime knobs ---
     http_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
@@ -144,6 +168,8 @@ class Settings(BaseSettings):
             "freeai_api_key",
             "gemini_api_key",
             "groq_api_key",
+            "xai_api_key",
+            "sarvam_api_key",
             "github_token",
             "healthchecks_ping_url",
             "google_oauth_client_id",
@@ -151,6 +177,7 @@ class Settings(BaseSettings):
             "google_oauth_refresh_token",
             "google_drive_folder_id",
             "restore_database_url",
+            "rehearsal_database_url",
         ):
             value = getattr(self, name)
             if isinstance(value, str) and looks_like_placeholder(value):
@@ -174,17 +201,19 @@ class Settings(BaseSettings):
         """
         if not self.ai_radar_staging:
             return self
-        for name in (
-            "telegram_bot_token",
-            "telegram_chat_id",
+        blank = [
             "gemini_api_key",
             "groq_api_key",
+            "xai_api_key",
             "healthchecks_ping_url",
             "google_oauth_client_id",
             "google_oauth_client_secret",
             "google_oauth_refresh_token",
             "google_drive_folder_id",
-        ):
+        ]
+        if not self.ai_radar_staging_allow_telegram:
+            blank = ["telegram_bot_token", "telegram_chat_id"] + blank
+        for name in blank:
             setattr(self, name, "")
         return self
 
@@ -214,12 +243,15 @@ class Settings(BaseSettings):
             self.freeai_api_key,
             self.gemini_api_key,
             self.groq_api_key,
+            self.xai_api_key,
+            self.sarvam_api_key,
             self.github_token,
             self.google_oauth_client_secret,
             self.google_oauth_refresh_token,
             self.google_oauth_client_id,
             self.healthchecks_ping_url,
             self.restore_database_url,
+            self.rehearsal_database_url,
         ):
             register_secret(value)
         if self.telegram_bot_token and ":" in self.telegram_bot_token:
@@ -392,6 +424,20 @@ class AppConfig(BaseModel):
             self.policy.limits.max_alerts_per_run,
             self.scoring.alert.max_alerts_per_run,
             self.settings.max_alerts_per_run,
+        )
+
+    @property
+    def max_analyses_per_run(self) -> int:
+        """Analysis cap: the strictest of policy file and runtime env.
+
+        Before this property the pipeline read only ``settings`` (the env var),
+        so ``limits.max_analyses_per_run`` in ``config/settings.yaml`` was dead
+        configuration. Taking the minimum makes both knobs effective and keeps
+        the existing default of 40.
+        """
+        return min(
+            self.policy.limits.max_analyses_per_run,
+            self.settings.max_analyses_per_run,
         )
 
     @property

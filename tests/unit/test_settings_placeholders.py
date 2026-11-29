@@ -64,13 +64,15 @@ def test_settings_blank_placeholder_credentials():
 
 
 def test_settings_keep_real_credentials():
+    # Deliberately shaped like credentials but marked as synthetic: this test must
+    # not look like a leaked key to the repository's own secret scanner.
     settings = Settings(
         _env_file=None,
-        github_token="ghp_realtokenvalue0123456789",
+        github_token="ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxx",
         telegram_chat_id="7781234567",
-        freeai_api_key="sk-free-abc123def456",
+        freeai_api_key="sk-free-xxxxxxxxxxxxxxxxxxxx",
     )
-    assert settings.github_token == "ghp_realtokenvalue0123456789"
+    assert settings.github_token == "ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     assert settings.telegram_chat_id == "7781234567"
-    assert settings.freeai_api_key == "sk-free-abc123def456"
+    assert settings.freeai_api_key == "sk-free-xxxxxxxxxxxxxxxxxxxx"
     assert settings.missing_for("ai") == ["GEMINI_API_KEY"]

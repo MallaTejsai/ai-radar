@@ -343,7 +343,8 @@ releases, 1 Hugging Face. Coverage: models 5, coding 4, agents 3, image/video 4,
 audio 3, productivity 3, industry 2.
 
 All 24 returned HTTP 200 and 436 entries on a fresh live probe on 2026-11-23
-(recorded in `artifacts/source_check_20261124.txt`).
+(recorded in the local, unpublished `artifacts/source_check_20261124.txt`; that
+directory is intentionally excluded from the repository).
 
 | Aspect | Finding |
 |---|---|

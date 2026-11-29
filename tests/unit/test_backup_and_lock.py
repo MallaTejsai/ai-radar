@@ -104,6 +104,20 @@ async def test_backup_without_drive_configuration_fails_loudly():
         await service.run()
 
 
+async def test_local_backup_runs_and_verifies_without_any_oauth_grant(tmp_path):
+    """The export path must be exercisable (and provable) before Drive exists."""
+    repo = _FakeRepo()
+    manifest = await BackupService(repo, None).run_local(tmp_path)
+
+    assert manifest.status == "VALIDATED"
+    assert manifest.validated_at is not None
+    written = tmp_path / manifest.file_name
+    assert written.exists()
+    assert sha256_bytes(written.read_bytes()) == manifest.sha256_checksum
+    # Recorded like an uploaded backup, so the chain is visible in the database.
+    assert repo.saved[-1].status == "VALIDATED"
+
+
 # ------------------------------------------------------------ integrity chain
 async def test_backup_stores_its_checksum_with_the_drive_file():
     drive = FakeDrive()
@@ -166,6 +180,78 @@ def test_tables_checksum_is_order_independent():
     right = {"sources": [], "discoveries": rows}
     assert tables_checksum(left) == tables_checksum(right)
     assert tables_checksum(left) != tables_checksum({"discoveries": [{"id": 2}], "sources": []})
+
+
+class _TimedDrive(FakeDrive):
+    """FakeDrive whose listing carries explicit created times."""
+
+    def __init__(self, created: dict[str, str]) -> None:
+        super().__init__()
+        self._created = dict(created)
+
+    async def list_backups(self, name_prefix: str = "ai-radar-backup-"):
+        files = await super().list_backups(name_prefix)
+        for item in files:
+            item.created_time = self._created.get(item.id)
+        return files
+
+
+async def test_restore_uses_the_newest_backup_that_verifies():
+    drive = FakeDrive()
+    older = await BackupService(_FakeRepo(), drive).run()
+    newer = await BackupService(_FakeRepo(), drive).run()
+    timed = _TimedDrive(
+        {
+            older.google_drive_file_id: "2026-01-01T00:00:00Z",
+            newer.google_drive_file_id: "2026-01-02T00:00:00Z",
+        }
+    )
+    timed.stored = drive.stored
+    timed.properties = drive.properties
+
+    service = RestoreService(timed, production_dsn="postgresql://prod/ai_radar")
+    manifest, _payload, _tables, skipped = await service.select_backup()
+
+    assert manifest["backup_id"] == newer.backup_id
+    assert skipped == []
+
+
+async def test_restore_skips_a_corrupt_newest_backup_and_reports_it():
+    """A bad upload must not block recovery when a good archive exists."""
+    drive = FakeDrive()
+    older = await BackupService(_FakeRepo(), drive).run()
+    newer = await BackupService(_FakeRepo(), drive).run()
+    # A valid gzip document, but not the one whose hash Drive recorded.
+    drive.stored[newer.google_drive_file_id] = gzip.compress(
+        b'{"manifest":{},"tables":{}}', mtime=0
+    )
+    timed = _TimedDrive(
+        {
+            older.google_drive_file_id: "2026-01-01T00:00:00Z",
+            newer.google_drive_file_id: "2026-01-02T00:00:00Z",
+        }
+    )
+    timed.stored = drive.stored
+    timed.properties = drive.properties
+
+    service = RestoreService(timed, production_dsn="postgresql://prod/ai_radar")
+    manifest, _payload, _tables, skipped = await service.select_backup()
+
+    assert manifest["backup_id"] == older.backup_id
+    assert [item["file"] for item in skipped] == [newer.google_drive_file_id]
+    assert "checksum" in skipped[0]["reason"]
+
+
+async def test_an_explicit_backup_id_is_not_silently_replaced():
+    """An operator's chosen file must fail loudly, never fall back to another."""
+    drive = FakeDrive()
+    await BackupService(_FakeRepo(), drive).run()
+    newer = await BackupService(_FakeRepo(), drive).run()
+    drive.stored[newer.google_drive_file_id] = gzip.compress(b'{"manifest":{}}', mtime=0)
+
+    service = RestoreService(drive, production_dsn="postgresql://prod/ai_radar")
+    with pytest.raises(RestoreError, match="checksum mismatch"):
+        await service.select_backup(newer.google_drive_file_id)
 
 
 # ------------------------------------------------------------------ run lock
