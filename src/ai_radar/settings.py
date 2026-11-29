@@ -142,6 +142,11 @@ class Settings(BaseSettings):
     collect_concurrency: int = Field(default=4, ge=1, le=12)
     verify_concurrency: int = Field(default=4, ge=1, le=12)
     ai_concurrency: int = Field(default=2, ge=1, le=8)
+    #: Minimum spacing between two calls to the same provider, in seconds.
+    #: Free tiers answer 429 within seconds of a burst, and one 429 parks the
+    #: provider in a 60 s cooldown that sends every following item to the
+    #: deterministic floor. 4 s is 15 requests/minute per provider; 0 disables.
+    ai_min_interval_seconds: float = Field(default=4.0, ge=0, le=120)
     max_alerts_per_run: int = Field(default=5, ge=1, le=10)
     max_analyses_per_run: int = Field(default=40, ge=1, le=200)
     alert_max_age_hours: int = Field(default=48, ge=1, le=720)

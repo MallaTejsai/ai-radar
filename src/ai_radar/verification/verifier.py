@@ -203,7 +203,8 @@ class EvidenceVerifier:
                 logger.warning(
                     "verification_probe_budget_exhausted",
                     limit=self.MAX_PROBES_PER_RUN,
-                    note="remaining URLs are verified as unreachable and cannot be confirmed",
+                    note="probe budget spent: remaining URLs stay unprobed and are "
+                    "recorded as unknown, never as unreachable",
                 )
                 self._budget_warned = True
             return None

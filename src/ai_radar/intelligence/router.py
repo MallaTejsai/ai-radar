@@ -100,6 +100,8 @@ class EngineStats:
     local_rejections: dict[str, int] = field(default_factory=dict)
     skipped: dict[str, int] = field(default_factory=dict)
     fallback_reasons: dict[str, int] = field(default_factory=dict)
+    #: Total seconds spent spacing provider calls.
+    paced_wait_seconds: float = 0.0
 
     def record_attempt(self) -> None:
         self.attempts += 1
@@ -114,6 +116,9 @@ class EngineStats:
 
     def record_local_rejection(self, provider: str) -> None:
         self.local_rejections[provider] = self.local_rejections.get(provider, 0) + 1
+
+    def record_paced_wait(self, seconds: float) -> None:
+        self.paced_wait_seconds += seconds
 
     def record_skip(self, reason: str) -> None:
         self.skipped[reason] = self.skipped.get(reason, 0) + 1
@@ -207,6 +212,8 @@ class IntelligenceEngine:
         #: Last observed reason per provider, used to explain a fallback.
         self._reasons: dict[str, str] = {}
         self._state_lock = asyncio.Lock()
+        #: Earliest monotonic time each provider may be called again.
+        self._next_call_at: dict[str, float] = {}
 
     async def analyze(self, entry: NormalizedEntry, source_name: str = "") -> AnalysisResult:
         fingerprint = prompt_fingerprint(entry)
@@ -228,6 +235,7 @@ class IntelligenceEngine:
                 self.stats.record_skip(blocked)
                 continue
 
+            await self._pace(name)
             started = time.monotonic()
             try:
                 call = await provider.analyze(prompt)
@@ -343,6 +351,29 @@ class IntelligenceEngine:
             self._failures[provider] = 0
             logger.info("provider_cooldown_expired", provider=provider)
             return None
+
+    async def _pace(self, provider: str) -> None:
+        """Wait until this provider may be called again.
+
+        Free tiers answer 429 within seconds of a burst, and one 429 parks a
+        provider in a 60 s cooldown that sends every following item straight to
+        the deterministic floor. Spacing the calls is what prevents that; the
+        cooldown path stays for genuine rate limits.
+        """
+        interval = self._settings.ai_min_interval_seconds
+        if interval <= 0:
+            return
+        async with self._state_lock:
+            now = time.monotonic()
+            allowed = self._next_call_at.get(provider, 0.0)
+            wait = allowed - now
+            # Reserve the slot now so concurrent workers queue instead of
+            # all waking at the same instant.
+            self._next_call_at[provider] = max(now, allowed) + interval
+        if wait <= 0:
+            return
+        self.stats.record_paced_wait(round(wait, 2))
+        await asyncio.sleep(wait)
 
     async def _handle_failure(self, provider: str, error: ProviderError) -> None:
         reason = _reason_for(error)

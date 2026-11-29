@@ -47,6 +47,32 @@ PREFERRED_MODELS: tuple[str, ...] = (
 )
 
 
+def _classify_fetch(exc: FetchError, context: str) -> ProviderError:
+    """Turn a failed xAI request into a correctly classified provider error.
+
+    Verified against the live API: xAI answers 401 for a key it does not
+    recognise, and 403 ``permission-denied`` for a *recognised* key whose team has
+    no credits or licences yet ("Your newly created team doesn't have any credits
+    or licenses yet"). Reporting the 403 as "rejected the API key" sends the owner
+    to rotate a key that is already correct, and reporting it as ``unavailable``
+    makes the router retry it for every item in the run. A 403 is a quota problem:
+    permanent for this run, and named as such.
+    """
+    if exc.status == 403:
+        return ProviderError(
+            f"{context}: the xAI team for this key has no credits or licences "
+            "(HTTP 403 permission-denied) - add credits at console.x.ai",
+            kind="quota",
+            status=403,
+            code="permission-denied",
+        )
+    if exc.status == 401:
+        return ProviderError(
+            f"{context}: the API key was rejected (HTTP 401)", kind="auth", status=401
+        )
+    return ProviderError(f"{context}: {exc}", kind="unavailable", status=exc.status)
+
+
 class GrokProvider:
     name = Provider.GROK
 
@@ -100,11 +126,18 @@ class GrokProvider:
         try:
             response = await self._client.get(f"{self._base}{MODELS_PATH}", headers=self._headers)
         except FetchError as exc:
-            kind = "auth" if exc.status in (401, 403) else "unavailable"
-            raise ProviderError(f"Grok model discovery failed: {exc}", kind=kind) from exc
+            raise _classify_fetch(exc, "Grok model discovery failed") from exc
 
-        if response.status in (401, 403):
-            raise ProviderError(f"Grok rejected the API key ({response.status})", kind="auth")
+        if response.status == 403:
+            raise ProviderError(
+                "Grok refused the request (HTTP 403 permission-denied): the xAI "
+                "team for this key has no credits or licences - add credits at console.x.ai",
+                kind="quota",
+                status=403,
+                code="permission-denied",
+            )
+        if response.status == 401:
+            raise ProviderError("Grok rejected the API key (401)", kind="auth", status=401)
         if response.status != 200:
             raise ProviderError(f"Grok returned HTTP {response.status} for /v1/models", kind="unavailable")
 
@@ -165,7 +198,7 @@ class GrokProvider:
                 f"{self._base}{CHAT_PATH}", payload=body, headers=self._headers
             )
         except FetchError as exc:
-            raise ProviderError(f"Grok request failed: {exc}", kind="unavailable") from exc
+            raise _classify_fetch(exc, "Grok request failed") from exc
 
         if response.status == 429:
             retry_after = response.retry_after
@@ -175,8 +208,16 @@ class GrokProvider:
             if isinstance(err, dict) and isinstance(err.get("retry_after"), (int, float)):
                 retry_after = float(err["retry_after"])
             raise ProviderError("Grok rate limited (429)", kind="rate_limit", retry_after=retry_after, status=429)
-        if response.status in (401, 403):
-            raise ProviderError(f"Grok rejected the API key ({response.status})", kind="auth")
+        if response.status == 403:
+            raise ProviderError(
+                "Grok refused the request (HTTP 403 permission-denied): the xAI "
+                "team for this key has no credits or licences - add credits at console.x.ai",
+                kind="quota",
+                status=403,
+                code="permission-denied",
+            )
+        if response.status == 401:
+            raise ProviderError("Grok rejected the API key (401)", kind="auth", status=401)
         if response.status == 400:
             raise ProviderError("Grok rejected the request (400)", kind="invalid_response")
         if response.status >= 500:

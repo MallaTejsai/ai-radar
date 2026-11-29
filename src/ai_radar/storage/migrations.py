@@ -41,7 +41,24 @@ def discover_migrations(directory: Path | None = None) -> list[Path]:
     return files
 
 
+def _lf_only(raw: bytes) -> bytes:
+    return raw.replace(bytes([13, 10]), bytes([10]))
+
+
 def checksum(path: Path) -> str:
+    """Content hash, stable across line endings.
+
+    Git checks the same file out with CRLF on Windows and LF elsewhere, so
+    hashing raw bytes reported every Windows checkout as "migration modified
+    after being applied" - a fake drift that refused to run against a database
+    that was in fact current (production recorded 7b865ad8, the CRLF copy
+    hashed 0beea4b0).
+    """
+    return hashlib.sha256(_lf_only(path.read_bytes())).hexdigest()
+
+
+def raw_checksum(path: Path) -> str:
+    """The pre-fix hash: raw bytes, line endings included."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -61,7 +78,10 @@ async def apply_migrations(database: Database, directory: Path | None = None) ->
         version = path.stem
         digest = checksum(path)
         if version in existing:
-            if existing[version] != digest:
+            # A database migrated before the line-ending fix recorded the raw hash,
+            # so accept either form for a file whose content is unchanged. Real
+            # edits still fail: they change the normalised hash too.
+            if existing[version] not in {digest, raw_checksum(path)}:
                 raise MigrationError(
                     f"migration {version} was modified after being applied "
                     f"({existing[version][:8]} != {digest[:8]}); add a new migration instead"
