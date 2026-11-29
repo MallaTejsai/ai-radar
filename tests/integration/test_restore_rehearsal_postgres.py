@@ -22,6 +22,7 @@ import os
 import pytest
 
 from ai_radar.operations.backup import BACKUP_TABLES, BackupService
+from ai_radar.operations.local_store import LocalBackupStore
 from ai_radar.operations.rehearsal import (
     FOREIGN_KEY_QUERY,
     PRIMARY_KEY_QUERY,
@@ -204,6 +205,41 @@ async def test_a_restored_database_accepts_its_next_rows(repository):
         await cursor.execute("select count(*) as n from analysis_results")
         assert int((await cursor.fetchone())["n"]) == 2
         await cursor.execute("select count(*) as n from pricing_history")
+        assert int((await cursor.fetchone())["n"]) == 2
+
+
+async def test_a_local_directory_backup_rehearses_identically(repository, tmp_path):
+    """The Drive-free destination exercises the identical backup/restore path.
+
+    Google Drive needs an OAuth grant, which left this chain unproven. The archive
+    is written, listed, downloaded and checksum-verified through
+    ``LocalBackupStore``, then restored by the same ``RestoreRehearsal`` the weekly
+    workflow runs - including the sequence resync that makes the result writable.
+    """
+    store = LocalBackupStore(tmp_path)
+    manifest = await BackupService(repository, store).run()
+
+    assert manifest.status == "VALIDATED"
+    assert (tmp_path / manifest.file_name).exists()
+    assert (tmp_path / (manifest.file_name + ".meta.json")).exists(), (
+        "the checksum must be recorded beside the archive, as Drive appProperties does"
+    )
+
+    report = await RestoreRehearsal(store).run(target_dsn=DSN, cleanup=False)
+
+    assert report["tables"]["discoveries"] == 1
+    assert "analysis_results.id" in report["sequences_resynced"]
+    assert report["skipped_candidates"] == []
+
+    async with repository.database.transaction() as cursor:
+        # No explicit id: exactly the insert the pipeline performs. It collides on
+        # the primary key unless the sequence was advanced past the restored rows.
+        await cursor.execute(
+            "insert into analysis_results (discovery_id, provider, prompt_version, "
+            "input_fingerprint, payload) select id, 'deterministic', "
+            "'local-store', 'fp-local', '{}'::jsonb from discoveries limit 1"
+        )
+        await cursor.execute("select count(*) as n from analysis_results")
         assert int((await cursor.fetchone())["n"]) == 2
 
 

@@ -4,6 +4,7 @@ from .backup import BACKUP_TABLES, BackupError, BackupService
 from .digest_job import DigestService
 from .drive import DriveClient, DriveError
 from .heartbeat import HeartbeatReporter
+from .local_store import LocalBackupStore
 from .maintenance import MaintenanceService
 from .pipeline import ResearchPipeline
 from .recovery import RecoveryPlan, plan_recovery
@@ -23,6 +24,7 @@ __all__ = [
     "DriveClient",
     "DriveError",
     "HeartbeatReporter",
+    "LocalBackupStore",
     "MaintenanceService",
     "RecoveryPlan",
     "RehearsalError",

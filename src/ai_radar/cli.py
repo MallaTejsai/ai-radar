@@ -40,6 +40,7 @@ from .operations import (
     DigestService,
     DriveClient,
     HeartbeatReporter,
+    LocalBackupStore,
     MaintenanceService,
     ResearchPipeline,
     RestoreError,
@@ -310,8 +311,12 @@ async def cmd_backup(config: AppConfig, args: argparse.Namespace) -> int:
         assert ctx.repo is not None
         service = BackupService(ctx.repo, ctx.drive)
         if args.local_dir:
-            # Exercisable without Google OAuth: export, write, re-read, hash.
-            manifest = await service.run_local(Path(args.local_dir))
+            # The directory is a real destination, not a shortcut: run the same
+            # upload -> metadata -> download -> checksum path Drive uses, so the
+            # archive it writes is one `restore --local-dir` can verify. The old
+            # shortcut wrote no checksum beside the file, and restore refused it.
+            store = LocalBackupStore(args.local_dir)
+            manifest = await BackupService(ctx.repo, store).run(retention=args.retention)
             print(json.dumps(manifest.model_dump(mode="json"), indent=2))
             return EXIT_OK
         if ctx.drive is None or not ctx.drive.configured:
@@ -337,16 +342,23 @@ async def cmd_restore(config: AppConfig, args: argparse.Namespace) -> int:
             )
             print(json.dumps(result, indent=2))
             return EXIT_OK
-        if ctx.drive is None or not ctx.drive.configured:
+        # A local directory is a first-class destination: the same
+        # BackupService, RestoreService and RestoreRehearsal run against it, so
+        # the whole chain is exercisable without the Google Drive OAuth grant.
+        source: Any = ctx.drive
+        if args.local_dir:
+            source = LocalBackupStore(args.local_dir)
+        elif ctx.drive is None or not ctx.drive.configured:
             raise PreconditionError(
                 "Google Drive is not configured (GOOGLE_OAUTH_CLIENT_ID / "
-                "GOOGLE_OAUTH_CLIENT_SECRET / GOOGLE_OAUTH_REFRESH_TOKEN)"
+                "GOOGLE_OAUTH_CLIENT_SECRET / GOOGLE_OAUTH_REFRESH_TOKEN). "
+                "Use --local-dir to run the same path against a directory."
             )
         if args.rehearsal:
             # Strict rehearsal: throwaway local database only, verified checksum,
             # schema check, row/FK/query checks, then the schema is wiped.
             rehearsal = RestoreRehearsal(
-                ctx.drive,
+                source,
                 production_dsn=config.settings.database_url,
                 staging_dsn=config.settings.ai_radar_staging_database_url,
             )
@@ -359,11 +371,11 @@ async def cmd_restore(config: AppConfig, args: argparse.Namespace) -> int:
         target = args.target_dsn or config.settings.restore_database_url
         if args.verify_only:
             result = await verify_only(
-                ctx.drive, production_dsn=config.settings.database_url, file_id=args.file_id
+                source, production_dsn=config.settings.database_url, file_id=args.file_id
             )
             print(json.dumps(result, indent=2))
             return EXIT_OK
-        service = RestoreService(ctx.drive, production_dsn=config.settings.database_url)
+        service = RestoreService(source, production_dsn=config.settings.database_url)
         result = await service.restore(restore_dsn=target, file_id=args.file_id)
         print(json.dumps(result, indent=2))
         return EXIT_OK
@@ -781,6 +793,14 @@ def build_parser() -> argparse.ArgumentParser:
     restore = sub.add_parser("restore", help="restore or verify a backup")
     restore.add_argument("--file-id", default=None)
     restore.add_argument("--target-dsn", default=None)
+    restore.add_argument(
+        "--local-dir",
+        default="",
+        help=(
+            "read the archive from a directory written by `backup --local-dir` "
+            "instead of Google Drive; identical verification and restore path"
+        ),
+    )
     # One mode at a time: --cleanup must never be silently combined with a run that
     # also writes rows, and --verify-only must not fall through to a real restore.
     mode = restore.add_mutually_exclusive_group()

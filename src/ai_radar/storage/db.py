@@ -20,6 +20,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from ..utils.logging import get_logger
+from ..utils.redact import scrub
 
 logger = get_logger(__name__)
 
@@ -145,6 +146,28 @@ def endpoint_signature(dsn: str) -> tuple[str, str, str]:
         ) from exc
 
 
+def database_identity(dsn: str) -> tuple[str, str, str, str]:
+    """Identify one *database*: (host, port, user, database name).
+
+    ``endpoint_signature`` deliberately ignores the database name because Supabase
+    calls every database ``postgres``. That is right for "is this the same
+    project?", but wrong for "is this the same database?": on one local server,
+    ``ai_radar`` and ``ai_radar_rehearsal`` are different databases and a rehearsal
+    must be allowed into the second one.
+    """
+    try:
+        parts = urlsplit(dsn)
+        name = (parts.path or "").lstrip("/")
+    except ValueError as exc:
+        raise DatabaseError(f"Cannot parse the database URL. {PLACEHOLDER_HINT}") from exc
+    return (
+        (parts.hostname or "").lower(),
+        str(parts.port or ""),
+        parts.username or "",
+        name,
+    )
+
+
 def masked_endpoint(dsn: str) -> str:
     """Describe where a DSN points, with the password removed.
 
@@ -263,7 +286,47 @@ class Database:
         except Exception as exc:  # noqa: BLE001
             await self._pool.close()
             self._pool = None
-            raise DatabaseError(f"could not connect to PostgreSQL: {exc}") from exc
+            # The pool only ever reports "pool initialization incomplete", which
+            # hid a rejected password behind a generic timeout. Ask the server
+            # directly, once, so the operator sees the actual reason.
+            detail = await self._probe_error()
+            raise DatabaseError(self._describe_failure(detail or str(exc))) from exc
+
+    async def _probe_error(self) -> str:
+        """One short-lived connection, to capture the server's own reason."""
+        try:
+            connection = await AsyncConnection.connect(
+                self._dsn,
+                connect_timeout=min(int(self._connect_timeout), 10),
+                autocommit=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - the reason is the return value
+            text = str(exc).strip()
+            return scrub(text.splitlines()[0] if text else type(exc).__name__)
+        else:
+            await connection.close()
+            return ""
+
+    def _describe_failure(self, detail: str) -> str:
+        """Name the cause class, never the secret, and never the raw DSN."""
+        low = detail.lower()
+        if "password authentication failed" in low:
+            cause = "the server rejected the password for this user"
+        elif "tenant/user" in low and "not found" in low:
+            cause = "the pooler does not know this project tenant"
+        elif "no tenant identifier" in low:
+            cause = "the pooler needs the postgres.<project-reference> username form"
+        elif ("translate host name" in low or "getaddrinfo" in low
+              or "name or service not known" in low):
+            cause = "the host does not resolve"
+        elif "timed out" in low or "timeout" in low:
+            cause = "the connection timed out"
+        elif "ssl" in low:
+            cause = "TLS negotiation failed"
+        else:
+            cause = "connection failed"
+        suffix = f": {detail}" if detail else ""
+        return f"could not connect to PostgreSQL at {masked_endpoint(self._dsn)} - {cause}{suffix}"
 
     async def close(self) -> None:
         if self._pool is not None:

@@ -30,7 +30,7 @@ from urllib.parse import unquote, urlsplit
 from psycopg import Error as PsycopgError
 from psycopg.types.json import Jsonb
 
-from ..storage.db import Database, DatabaseError, endpoint_signature, validate_dsn
+from ..storage.db import Database, DatabaseError, database_identity, validate_dsn
 from ..storage.migrations import MigrationError, apply_migrations
 from ..utils.logging import get_logger
 from ..utils.redact import scrub
@@ -307,6 +307,17 @@ def assert_rehearsal_target(
             "refusing to rehearse against a remote host: REHEARSAL_DATABASE_URL must "
             "point at localhost or a service container (a single-label host name)"
         )
+    # Identity comes before the name pattern: pointing the rehearsal at the
+    # production DSN must say "this is production", not "this name is not
+    # disposable". Full identity, not just the server, because a rehearsal
+    # database beside a local development database is the documented setup.
+    # Supabase names every database "postgres", so this still refuses production.
+    for label, other in (("production", production_dsn), ("staging", staging_dsn)):
+        if other and database_identity(dsn) == database_identity(other):
+            raise RehearsalError(
+                f"refusing to rehearse into the {label} database - point "
+                "REHEARSAL_DATABASE_URL at a separate throwaway database"
+            )
     name = _database_name(dsn)
     if not is_disposable_database_name(name):
         raise RehearsalError(
@@ -314,12 +325,6 @@ def assert_rehearsal_target(
             "explicit word such as ai_radar_rehearsal, ai_radar_test or ai_radar_ci); "
             "a name that merely contains those letters is not enough"
         )
-    for label, other in (("production", production_dsn), ("staging", staging_dsn)):
-        if other and endpoint_signature(dsn) == endpoint_signature(other):
-            raise RehearsalError(
-                f"refusing to rehearse into the {label} database - point "
-                "REHEARSAL_DATABASE_URL at a separate throwaway database"
-            )
     return dsn
 
 

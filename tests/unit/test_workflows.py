@@ -14,6 +14,7 @@ These tests catch the failures that otherwise only appear after a deploy:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -91,6 +92,34 @@ def test_research_workflow_supplies_the_provider_secrets():
         "GITHUB_TOKEN",
     ):
         assert env.get(secret) == f"${{{{ secrets.{secret} }}}}", secret
+
+
+def test_every_workflow_secret_name_matches_a_settings_field():
+    """A workflow must not reference a secret this configuration no longer reads.
+
+    The wiring is by string: rename a Settings field and the workflow keeps
+    passing the old secret, which the application then ignores - a silent
+    downgrade to "provider not configured" rather than an error.
+    """
+    from ai_radar.settings import Settings
+
+    known = {name.upper() for name in Settings.model_fields}
+    used: set[str] = set()
+    for path in sorted(WORKFLOW_DIR.glob("*.yml")):
+        used |= set(re.findall(r"secrets\.([A-Z_]+)", path.read_text(encoding="utf-8")))
+
+    assert "DATABASE_URL" in used, "the matcher stopped finding secret references"
+    assert used <= known, f"unknown secret names: {sorted(used - known)}"
+
+
+def test_research_workflow_supplies_what_a_production_run_needs():
+    """Database, Telegram and at least one provider: otherwise it cannot report."""
+    text = (WORKFLOW_DIR / "research.yml").read_text(encoding="utf-8")
+    for name in ("DATABASE_URL", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
+        assert f"secrets.{name}" in text, name
+    providers = ("FREEAI_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY",
+                 "XAI_API_KEY", "SARVAM_API_KEY")
+    assert any(f"secrets.{name}" in text for name in providers), "no AI provider wired"
 
 
 def test_workflows_never_request_write_permissions():

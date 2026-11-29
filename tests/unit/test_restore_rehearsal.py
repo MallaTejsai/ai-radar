@@ -502,7 +502,7 @@ async def test_rehearsal_refuses_a_shared_database_before_loading_rows():
 async def test_cleanup_refuses_the_production_endpoint():
     with pytest.raises(RehearsalError, match="production database"):
         await cleanup_rehearsal(
-            TARGET, production_dsn=PRODUCTION, database_factory=_factory()
+            PRODUCTION, production_dsn=PRODUCTION, database_factory=_factory()
         )
 
     assert FakeRehearsalDatabase.instances == []
@@ -511,7 +511,7 @@ async def test_cleanup_refuses_the_production_endpoint():
 async def test_cleanup_refuses_the_staging_endpoint():
     with pytest.raises(RehearsalError, match="staging database"):
         await cleanup_rehearsal(
-            TARGET, staging_dsn=STAGING, database_factory=_factory()
+            STAGING, staging_dsn=STAGING, database_factory=_factory()
         )
 
     assert FakeRehearsalDatabase.instances == []
@@ -661,16 +661,34 @@ def test_explicit_throwaway_names_are_accepted(name):
 
 def test_rehearsal_refuses_the_production_endpoint():
     with pytest.raises(RehearsalError, match="production database"):
-        assert_rehearsal_target(TARGET, production_dsn=PRODUCTION)
+        assert_rehearsal_target(PRODUCTION, production_dsn=PRODUCTION)
 
 
 def test_rehearsal_refuses_the_staging_endpoint():
     with pytest.raises(RehearsalError, match="staging database"):
-        assert_rehearsal_target(TARGET, staging_dsn=STAGING)
+        assert_rehearsal_target(STAGING, staging_dsn=STAGING)
 
 
 def test_rehearsal_accepts_a_local_disposable_database():
     assert assert_rehearsal_target(TARGET) == TARGET
+
+
+def test_a_second_database_on_the_same_server_is_not_production():
+    """The documented local setup is two databases on one server.
+
+    The guard compared only (host, port, user), so a rehearsal database beside a
+    local development database looked identical to production and was refused.
+    """
+    production = "postgresql://postgres:pw@127.0.0.1:5432/ai_radar"
+    target = "postgresql://postgres:pw@127.0.0.1:5432/ai_radar_rehearsal"
+
+    assert assert_rehearsal_target(target, production_dsn=production) == target
+
+
+def test_the_production_database_itself_is_still_refused():
+    dsn = "postgresql://postgres:pw@127.0.0.1:5432/ai_radar_rehearsal"
+    with pytest.raises(RehearsalError, match="production database"):
+        assert_rehearsal_target(dsn, production_dsn=dsn)
 
 
 # ----------------------------------------------------------- pure validations
