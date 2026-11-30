@@ -22,6 +22,14 @@ from .prompts import SYSTEM_PROMPT
 
 logger = get_logger(__name__)
 
+#: A 503 from the model endpoint is transient capacity, not a bad item.
+#: Measured live: flash-lite answers 503 in bursts, and two attempts 1.5 s apart
+#: both failed for one item in three. Three attempts with growing gaps cover the
+#: burst instead of spending the item on the deterministic floor.
+UPSTREAM_RETRY_ATTEMPTS = 3
+UPSTREAM_RETRY_DELAY_SECONDS = 2.0
+UPSTREAM_RETRY_BACKOFF = 2.5
+
 API_ROOT = "https://generativelanguage.googleapis.com/v1beta"
 
 #: Preference order. First id present in the account wins.
@@ -224,14 +232,29 @@ class GeminiProvider:
         }
 
         started = time.monotonic()
-        try:
-            response = await self._client.post_json(
-                url, payload=body, headers={"x-goog-api-key": self._api_key}
-            )
-        except FetchError as exc:
-            if exc.kind == "timeout":
+        # A 503 here means "this model is briefly over capacity", not "this item is
+        # broken": flash-lite answers it constantly at a few requests a second and
+        # the request succeeds moments later. Letting it bubble up costs the item its
+        # analysis entirely - the router moves on and, after three strikes, parks the
+        # provider in a cooldown. One bounded retry keeps transient capacity blips
+        # from becoming deterministic analyses.
+        response = None
+        for attempt in range(UPSTREAM_RETRY_ATTEMPTS):
+            try:
+                response = await self._client.post_json(
+                    url, payload=body, headers={"x-goog-api-key": self._api_key}
+                )
+            except FetchError as exc:
                 raise ProviderError(str(exc), kind="unavailable") from exc
-            raise ProviderError(str(exc), kind="unavailable") from exc
+            if response.status < 500 or attempt == UPSTREAM_RETRY_ATTEMPTS - 1:
+                break
+            logger.info(
+                "gemini_upstream_retry", status=response.status, attempt=attempt + 1
+            )
+            await asyncio.sleep(
+                UPSTREAM_RETRY_DELAY_SECONDS * (UPSTREAM_RETRY_BACKOFF**attempt)
+            )
+        assert response is not None
 
         if response.status == 429:
             raise _classify_429(response)
@@ -239,6 +262,12 @@ class GeminiProvider:
             raise ProviderError(f"Gemini rejected the API key ({response.status})", kind="auth")
         if response.status >= 500:
             raise ProviderError(f"Gemini upstream error {response.status}", kind="unavailable")
+        if response.status == 400:
+            # The request itself is wrong (bad shape, oversized prompt): retrying or
+            # cooling down cannot fix it, and "unavailable" would hide the cause.
+            raise ProviderError(
+                "Gemini rejected the request (HTTP 400)", kind="invalid_response", status=400
+            )
         if response.status != 200 or not isinstance(response.data, dict):
             raise ProviderError(f"Gemini returned HTTP {response.status}", kind="unavailable")
 
