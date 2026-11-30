@@ -302,7 +302,7 @@ async def cmd_digest(config: AppConfig, args: argparse.Namespace) -> int:
         result = await service.run(dry_run=args.dry_run, resend=args.resend)
         print(json.dumps({k: v for k, v in result.items() if k != "text"}, indent=2))
         if args.dry_run:
-            print("\n--- digest preview ---\n" + result["text"])
+            _write_stdout("\n--- digest preview ---\n" + result["text"])
         return EXIT_OK if not str(result["status"]).startswith("send_failed") else EXIT_FAILURE
 
 
@@ -879,6 +879,23 @@ def _run_async(coro):
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     return asyncio.run(coro)
+
+
+def _write_stdout(text: str) -> None:
+    """Print text that may contain emoji on a console that cannot encode it.
+
+    The digest is full of emoji. On a Windows console with a cp1252 code page,
+    ``print`` raised UnicodeEncodeError *after* the digest had been built, so the
+    command reported a crash for a digest that was fine. Encoding failures must
+    degrade the glyph, never the command.
+    """
+    stream = sys.stdout
+    try:
+        stream.write(text + "\n")
+    except UnicodeEncodeError:
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        safe = text.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        stream.write(safe + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:
