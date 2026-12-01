@@ -8,6 +8,8 @@ repeating them verbatim.
 
 from __future__ import annotations
 
+import re
+
 from datetime import date
 from typing import Any, Mapping, Sequence
 
@@ -24,6 +26,60 @@ from ..utils.text import truncate
 from ..utils.timeutil import today_ist, to_ist, utcnow
 
 MAX_TELEGRAM_LENGTH = 3800
+
+#: Tags this module emits. A truncated message must close exactly these, because
+#: Telegram rejects the whole send when one start tag is left unclosed (400,
+#: "can't parse entities: Unclosed start tag").
+_TRACKED_TAGS = frozenset({"b", "i", "u", "s", "a", "code", "pre"})
+_TAG_PATTERN = re.compile(r"<(/?)([a-zA-Z][a-zA-Z0-9]*)([^>]*)>")
+
+
+def _safe_cut(text: str, limit: int) -> str:
+    """Cut ``text`` at ``limit`` without splitting a tag or an entity."""
+    cut = max(0, min(limit, len(text)))
+    last_open = text.rfind("<", 0, cut)
+    last_close = text.rfind(">", 0, cut)
+    if last_open > last_close:
+        cut = last_open
+    last_amp = text.rfind("&", 0, cut)
+    last_semi = text.rfind(";", 0, cut)
+    if last_amp > last_semi:
+        cut = last_amp
+    return text[:cut]
+
+
+def _open_tags(fragment: str) -> list[str]:
+    """Return the tags still open at the end of ``fragment``, in open order."""
+    stack: list[str] = []
+    for match in _TAG_PATTERN.finditer(fragment):
+        closing, name = match.group(1) == "/", match.group(2).lower()
+        if name not in _TRACKED_TAGS:
+            continue
+        if not closing:
+            stack.append(name)
+        elif stack and stack[-1] == name:
+            stack.pop()
+        elif name in stack:
+            stack.remove(name)
+    return stack
+
+
+def fit_html(text: str, limit: int = MAX_TELEGRAM_LENGTH) -> str:
+    """Trim rendered HTML to ``limit`` characters without breaking Telegram.
+
+    A blind slice can land inside an ``<a href="...">`` tag, which Telegram
+    rejects as an unclosed start tag and then drops the whole digest. This cuts
+    only at a tag/entity boundary and appends the closers it removed.
+    """
+    if len(text) <= limit:
+        return text
+    prefix = _safe_cut(text, limit)
+    while prefix:
+        closers = "".join("</" + name + ">" for name in reversed(_open_tags(prefix)))
+        if len(prefix) + len(closers) <= limit:
+            return prefix + closers
+        prefix = _safe_cut(text, limit - len(closers) - 1)
+    return ""
 
 
 def _title(row: Mapping[str, Any], limit: int = 90) -> str:
@@ -84,8 +140,10 @@ class DigestBuilder:
             )
 
         ordered = sorted(rows, key=lambda row: row.get("priority_score") or 0, reverse=True)
-        blocks: list[str] = [build_digest_header(), ""]
-        budget = MAX_TELEGRAM_LENGTH
+        header = build_digest_header()
+        blocks: list[str] = [header, ""]
+        # The header is part of the message, so it comes out of the budget too.
+        budget = MAX_TELEGRAM_LENGTH - len(header) - 4
 
         def add(block: str) -> bool:
             nonlocal budget
@@ -162,7 +220,7 @@ class DigestBuilder:
         text = "\n\n".join(blocks)
         return DigestContent(
             digest_date=digest_date,
-            text=text[:MAX_TELEGRAM_LENGTH],
+            text=fit_html(text, MAX_TELEGRAM_LENGTH),
             discovery_keys=[str(row.get("canonical_key")) for row in top],
             top_count=len(top),
             honest_empty=False,

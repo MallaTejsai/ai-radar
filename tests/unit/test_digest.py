@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from ai_radar.reporting.digest import DigestBuilder
+from ai_radar.reporting.digest import DigestBuilder, fit_html
 
 
 def row(**overrides) -> dict:
@@ -137,3 +137,33 @@ def test_digest_escapes_html_in_titles():
     content = DigestBuilder().build([row(title="<b>bold</b> claim")], digest_date=date(2026, 11, 23))
     assert "<b>bold</b>" not in content.text
     assert "&lt;b&gt;" in content.text
+
+
+def test_fit_html_closes_tags_instead_of_slicing_through_one():
+    """Telegram 400s the whole digest on one unclosed start tag.
+
+    2026-12-01: the scheduled digest failed with "can't parse entities: Unclosed
+    start tag at byte offset 3752" because the rendered text was sliced blindly.
+    """
+    text = '<b>Header</b>\n<a href="https://example.com/a-very-long-path">source</a>'
+    out = fit_html(text, 40)
+    assert len(out) <= 40
+    assert out.count("<b>") == out.count("</b>")
+    assert out.count("<a ") == out.count("</a>")
+    assert not out.endswith("<")
+
+
+def test_digest_stays_balanced_at_the_length_limit():
+    rows = [
+        row(
+            canonical_key=f"k{i}",
+            title="Very long headline " * 10,
+            url=f"https://example.com/very/long/path/segment/{i}",
+            priority_score=90,
+        )
+        for i in range(20)
+    ]
+    text = DigestBuilder().build(rows, digest_date=date(2026, 11, 23)).text
+    assert len(text) <= 3800
+    assert text.count("<b>") == text.count("</b>")
+    assert text.count("<a ") == text.count("</a>")
