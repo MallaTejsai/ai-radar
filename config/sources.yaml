@@ -250,3 +250,85 @@ sources:
     url: https://www.theverge.com/rss/ai-artificial-intelligence/index.xml
     max_items: 20
     notes: Established technical reporting (Tier B) for industry-level developments.
+
+  # --------------------------------------- Model and platform announcements
+  # Added 2026-12-01; every endpoint below was probed that day and returned a
+  # parsable feed (HTTP 200). These close the coverage gaps that mattered most:
+  # a major open-weight vendor (Mistral), the two clouds that publish model and
+  # API launches (NVIDIA, AWS) and the Google developer surface.
+  - id: mistral_news
+    name: Mistral AI News
+    category: ai_models
+    tier: A
+    method: rss
+    url: https://mistral.ai/rss.xml
+    max_items: 20
+    notes: Official Mistral announcement feed; open-weight model releases and API changes.
+
+  - id: nvidia_developer_blog
+    name: NVIDIA Developer Blog
+    category: ai_models
+    tier: A
+    method: rss
+    url: https://developer.nvidia.com/blog/feed/
+    max_items: 20
+    notes: Official NVIDIA developer feed (Atom); model, inference and platform releases.
+
+  - id: aws_ml_blog
+    name: AWS Machine Learning Blog
+    category: ai_models
+    tier: A
+    method: rss
+    url: https://aws.amazon.com/blogs/machine-learning/feed/
+    max_items: 20
+    notes: Official AWS ML feed; Bedrock/SageMaker model launches and API updates.
+
+  # ------------------------------------------------- Developer tools and APIs
+  - id: google_dev_blog
+    name: Google for Developers Blog
+    category: ai_coding_tools
+    tier: A
+    method: rss
+    url: https://blog.google/technology/developers/rss/
+    max_items: 20
+    notes: Official Google developer announcements (Gemini API, AI Studio, SDKs).
+
+  - id: ollama_releases
+    name: Ollama Releases
+    category: ai_coding_tools
+    tier: A
+    method: github_releases
+    url: https://api.github.com/repos/ollama/ollama/releases?per_page=20
+    max_items: 20
+    notes: Official releases of the most widely used local model runtime.
+
+  - id: vllm_releases
+    name: vLLM Releases
+    category: ai_coding_tools
+    tier: A
+    method: github_releases
+    url: https://api.github.com/repos/vllm-project/vllm/releases?per_page=20
+    max_items: 20
+    notes: Official releases of the dominant open-source inference server.
+
+  - id: langchain_releases
+    name: LangChain Releases
+    category: ai_agents
+    tier: A
+    method: github_releases
+    url: https://api.github.com/repos/langchain-ai/langchain/releases?per_page=20
+    max_items: 20
+    notes: Official LangChain release notes (agent framework).
+
+  # ------------------------------------------------------- Research and papers
+  - id: arxiv_cs_ai
+    name: arXiv cs.AI (newest submissions)
+    category: ai_research
+    tier: A
+    method: rss
+    url: "https://export.arxiv.org/api/query?search_query=cat:cs.AI&sortBy=submittedDate&sortOrder=descending&max_results=25"
+    max_items: 25
+    notes: >
+      Primary author publications via the arXiv Atom API, newest first. A paper
+      corpus, so the abstract page is the evidence and the priority gate keeps
+      only substantial work. Probed 2026-12-01 (HTTP 200, Atom).

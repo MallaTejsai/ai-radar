@@ -94,14 +94,37 @@ def _link(row: Mapping[str, Any]) -> str:
     return f'<a href="{esc_attr(url)}">{esc(truncate(label, 28))}</a>'
 
 
+def _summary_line(row: Mapping[str, Any], limit: int = 170) -> str:
+    """One short sentence: what is new, else the summary. Never padded."""
+    analysis = row.get("analysis") or {}
+    if not isinstance(analysis, Mapping):
+        analysis = {}
+    text = str(
+        analysis.get("what_is_new")
+        or analysis.get("summary")
+        or row.get("summary")
+        or ""
+    ).strip()
+    return truncate(text, limit)
+
+
 def _item(row: Mapping[str, Any], index: int | None = None) -> str:
+    """Title, a one-line description and the original source link.
+
+    The same short-description principle as the hourly alerts: enough to decide
+    whether to follow the link, and no debug metadata.
+    """
     prefix = f"{index}. " if index else "• "
     icon = PRIORITY_ICON.get(str(row.get("priority_label") or ""), "•")
-    pricing = PRICING_LABEL.get(str(row.get("pricing_status") or "UNVERIFIED"), "Unverified")
     alerted = " ✓" if row.get("already_alerted") else ""
+    updated = " · update" if row.get("is_update") else ""
     verification = row.get("verification") or {}
     availability = str(verification.get("availability_check") or "INSUFFICIENT")
-    parts = [f"{prefix}{icon} <b>{esc(_title(row))}</b>{alerted}"]
+    pricing = PRICING_LABEL.get(str(row.get("pricing_status") or "UNVERIFIED"), "Unverified")
+    parts = [f"{prefix}{icon} <b>{esc(_title(row))}</b>{alerted}{updated}"]
+    summary = _summary_line(row)
+    if summary:
+        parts.append(f"   {esc(summary)}")
     parts.append(
         f"   {esc(pricing)} · "
         f"{esc(AVAILABILITY_LABEL.get(availability, availability))} · "
@@ -175,6 +198,7 @@ class DigestBuilder:
         sections: list[tuple[str, str]] = [
             ("ai_models", "Important model releases"),
             ("ai_coding_tools", "Best AI coding tools"),
+            ("ai_research", "New research"),
             ("ai_industry_updates", "Significant industry developments"),
             ("__free__", "Useful free / open-source findings"),
         ]

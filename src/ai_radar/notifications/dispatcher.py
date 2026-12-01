@@ -57,7 +57,18 @@ class DeliveryDispatcher:
         self._alert_max_age_hours = alert_max_age_hours
 
     async def queue(self, discovery_id: str, row: Mapping) -> bool:
-        """Persist a delivery intent for one verified discovery."""
+        """Persist a delivery intent for one verified discovery.
+
+        A discovery without a usable http(s) source link is never queued: the
+        fixed Telegram format ends with the original source, and an update the
+        reader cannot check is worse than no update.
+        """
+        url = str(row.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            logger.warning(
+                "alert_skipped_without_source_url", discovery_id=discovery_id
+            )
+            return False
         text = build_alert_message(row, category_names=self._category_names)
         delivery_id = await self._repo.queue_delivery(
             discovery_id, text, message_hash(text)

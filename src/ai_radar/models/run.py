@@ -38,6 +38,9 @@ class RunReport(BaseModel):
     qualified: int = 0
     persisted_new: int = 0
     persisted_updated: int = 0
+    #: Genuinely new developments that update a previously delivered tool/model.
+    #: These are reported explicitly as updates, never as brand-new discoveries.
+    updates_detected: int = 0
     alerts_sent: int = 0
     ai_provider_counts: dict[str, int] = Field(default_factory=dict)
     ai_errors: int = 0

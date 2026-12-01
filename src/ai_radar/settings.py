@@ -151,7 +151,9 @@ class Settings(BaseSettings):
     max_analyses_per_run: int = Field(default=40, ge=1, le=200)
     alert_max_age_hours: int = Field(default=48, ge=1, le=720)
     recovery_window_hours: int = Field(default=24, ge=1, le=72)
-    max_age_days: int = Field(default=60, ge=1, le=365)
+    #: Freshness window. AI Radar reports the last 30 days; anything older is
+    #: excluded from normal updates instead of being re-announced as news.
+    max_age_days: int = Field(default=30, ge=1, le=365)
     stale_after_minutes: int = Field(default=150, ge=30, le=1440)
     run_lock_timeout_seconds: int = Field(default=20, ge=1, le=300)
     dry_run: bool = False
@@ -389,6 +391,10 @@ class LimitsPolicy(BaseModel):
     max_analyses_per_run: int = Field(default=40, ge=1, le=200)
     alert_max_age_hours: int = Field(default=48, ge=1, le=720)
     stale_after_minutes: int = Field(default=150, ge=30, le=1440)
+    #: Freshness window: the last 30 days are eligible, the last 7 days are
+    #: prioritised. Older items are stored only when a real new development
+    #: occurs (a new version), never as a re-announcement of old news.
+    max_age_days: int = Field(default=30, ge=1, le=365)
 
 
 class Policy(BaseModel):
@@ -444,6 +450,11 @@ class AppConfig(BaseModel):
             self.policy.limits.max_analyses_per_run,
             self.settings.max_analyses_per_run,
         )
+
+    @property
+    def max_age_days(self) -> int:
+        """Freshness window: the stricter of the policy file and the env override."""
+        return min(self.policy.limits.max_age_days, self.settings.max_age_days)
 
     @property
     def recovery_window_hours(self) -> int:

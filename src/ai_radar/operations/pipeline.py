@@ -31,6 +31,8 @@ from ..models.run import RunReport
 from ..models.source import SourceSpec
 from ..notifications import DeliveryDispatcher
 from ..processing import dedupe_batch, filter_entries, score_priority
+from ..processing.canonical import entity_key, title_similarity, version_token
+from ..processing.dedupe import NEAR_DUPLICATE_SIMILARITY
 from ..processing.normalize import normalize_batch
 from ..settings import AppConfig
 from ..storage import Repository, RunLock
@@ -203,7 +205,7 @@ class ResearchPipeline:
         filtered = filter_entries(
             normalized,
             signals=cfg.scoring.signals,
-            max_age_days=cfg.settings.max_age_days,
+            max_age_days=cfg.max_age_days,
         )
         counts.filtered_out = filtered.rejected_count
         if counts.filtered_out:
@@ -215,6 +217,8 @@ class ResearchPipeline:
 
         # 5b. DEDUPLICATE against stored memory -------------------------------
         fresh = await self._drop_known(batch.unique, counts)
+        # 5c. IDENTITY: same product again versus a genuinely new version -----
+        fresh, identity = await self._resolve_identity(fresh, counts, report)
         report.after_dedup = len(fresh)
 
         if not fresh:
@@ -269,7 +273,7 @@ class ResearchPipeline:
                 report.qualified += 1
 
         # 10. PERSIST --------------------------------------------------------
-        persisted_cleanly = await self._persist(survivors, counts, report)
+        persisted_cleanly = await self._persist(survivors, counts, report, identity)
 
         # 11. Advance checkpoints only now, and only if every write succeeded,
         #     so a failed write is re-collected instead of being skipped forever.
@@ -316,6 +320,88 @@ class ResearchPipeline:
         if counts.already_known:
             logger.info("existing_discoveries_skipped", count=counts.already_known)
         return fresh
+
+    async def _resolve_identity(
+        self,
+        entries: list[NormalizedEntry],
+        counts: _StageCounts,
+        report: RunReport,
+    ) -> tuple[list[NormalizedEntry], dict[str, dict[str, Any]]]:
+        """Separate a repeated announcement from a meaningful new development.
+
+        * the same product at the same version, from another URL -> duplicate;
+        * the same story under a different headline -> duplicate;
+        * the same product with a new version/announcement -> an update, and the
+          alert must say what changed instead of presenting it as brand new.
+
+        Everything here is deterministic and driven by durable rows, so a restart
+        cannot replay old discoveries.
+        """
+        if not entries:
+            return [], {}
+
+        keys = [entity_key(entry.title) for entry in entries]
+        priors = await self.repo.prior_entities([key for key in keys if key])
+        recent = await self.repo.recent_titles(days=14, limit=400)
+
+        kept: list[NormalizedEntry] = []
+        identity: dict[str, dict[str, Any]] = {}
+        duplicate_versions = 0
+        repeated_stories = 0
+
+        for entry, key in zip(entries, keys):
+            prior = priors.get(key) if key else None
+            if prior is not None:
+                prior_version = version_token(prior.get("title"))
+                current_version = version_token(entry.title)
+                if prior_version and current_version and prior_version == current_version:
+                    duplicate_versions += 1
+                    counts.already_known += 1
+                    report.record_discard("same_entity_same_version")
+                    continue
+
+            twin = next(
+                (
+                    row
+                    for row in recent
+                    if str(row.get("category")) == entry.category.value
+                    and title_similarity(entry.title, row.get("title"))
+                    >= NEAR_DUPLICATE_SIMILARITY
+                ),
+                None,
+            )
+            if twin is not None:
+                repeated_stories += 1
+                counts.already_known += 1
+                report.record_discard("near_duplicate_headline")
+                continue
+
+            mark: dict[str, Any] = {
+                "entity_key": key,
+                "is_update": False,
+                "supersedes_key": None,
+            }
+            if prior is not None and prior.get("delivered"):
+                mark.update(
+                    is_update=True,
+                    supersedes_key=prior["canonical_key"],
+                    supersedes_title=prior.get("title") or "",
+                )
+                report.updates_detected += 1
+                logger.info(
+                    "discovery_is_update",
+                    key=entry.canonical_key,
+                    entity=key,
+                    supersedes=prior["canonical_key"],
+                )
+            identity[entry.canonical_key] = mark
+            kept.append(entry)
+
+        if duplicate_versions:
+            logger.info("same_product_same_version_skipped", count=duplicate_versions)
+        if repeated_stories:
+            logger.info("near_duplicate_headlines_skipped", count=repeated_stories)
+        return kept, identity
 
     async def _verify(
         self,
@@ -420,7 +506,11 @@ class ResearchPipeline:
         )
 
     async def _persist(
-        self, survivors: list[Candidate], counts: _StageCounts, report: RunReport
+        self,
+        survivors: list[Candidate],
+        counts: _StageCounts,
+        report: RunReport,
+        identity: dict[str, dict[str, Any]] | None = None,
     ) -> bool:
         """Write every survivor. Returns False when any row failed to persist."""
         cfg = self.config
@@ -428,8 +518,12 @@ class ResearchPipeline:
         for candidate in survivors:
             entry = candidate.entry
             breakdown = candidate.breakdown or self._score(candidate)
+            mark = (identity or {}).get(entry.canonical_key, {})
             record = DiscoveryRecord(
                 canonical_key=entry.canonical_key,
+                entity_key=str(mark.get("entity_key") or ""),
+                is_update=bool(mark.get("is_update")),
+                supersedes_key=mark.get("supersedes_key"),
                 title=entry.title,
                 category=entry.category,
                 summary=(candidate.analysis.payload.summary if candidate.analysis else "") or entry.summary[:2000],

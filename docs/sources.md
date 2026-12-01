@@ -71,10 +71,32 @@ Documented so nobody re-adds a dead URL:
 | `https://www.heygen.com/blog/rss.xml` | 404 | |
 | `https://lumalabs.ai/news` | 200, 0 entries | JS page |
 
-Candidates that probed fine but are **not** in V1 (deliberate, to stay inside
-15-25 sources): `nvidia_ai_blog`, `together_blog`, `arstechnica`,
-`hf_models_new`, `hf_audio_models`. Add them by editing `sources.yaml` and running
-`ai-radar sources --validate`.
+The registry is capped at 15-40 sources (raised from 25 on 2026-12-01). Cost is
+bounded independently of the count: one conditional GET per source per hourly run
+and the analysis cap, not the registry size, limits paid calls.
+
+## Added 2026-12-01 (probed live that day)
+
+| Source | Category | Method | Probe |
+|---|---|---|---|
+| `mistral_news` | ai_models | RSS | 200, `<rss>` |
+| `nvidia_developer_blog` | ai_models | RSS (Atom) | 200, `<feed>` |
+| `aws_ml_blog` | ai_models | RSS | 200, `<rss>` |
+| `google_dev_blog` | ai_coding_tools | RSS | 200, `<rss>` |
+| `ollama_releases` | ai_coding_tools | GitHub releases | 200, JSON |
+| `vllm_releases` | ai_coding_tools | GitHub releases | 200, JSON |
+| `langchain_releases` | ai_agents | GitHub releases | 200, JSON |
+| `arxiv_cs_ai` | ai_research (new) | RSS/Atom | 200, Atom API |
+
+`ai_research` is a new eighth category for author publications and technical
+papers. arXiv is queried through its Atom API (newest 25 submissions), not by
+scraping the listing page.
+
+Probed but still not shipped: `https://www.anthropic.com/news/rss.xml` (404),
+`https://ai.meta.com/blog/rss.xml` (404), `https://cohere.com/blog/rss` (HTML,
+not a feed), `https://blog.langchain.dev/rss/` (HTML, not a feed). Together with
+`arstechnica`, `hf_models_new` and `hf_audio_models`, add them by editing
+`sources.yaml` and running `ai-radar sources --validate`.
 
 ## The Hugging Face substance gate
 

@@ -128,6 +128,36 @@ class FakeRepository:
         }
         return keys, fingerprints
 
+    async def prior_entities(self, entity_keys):
+        keys = {key for key in entity_keys if key}
+        if not keys:
+            return {}
+        latest: dict[str, dict[str, Any]] = {}
+        rows = sorted(
+            (row for row in self.discoveries.values() if row.get("entity_key") in keys),
+            key=lambda row: str(row.get("discovered_at") or ""),
+            reverse=True,
+        )
+        for row in rows:
+            latest.setdefault(
+                row["entity_key"],
+                {
+                    "entity_key": row["entity_key"],
+                    "canonical_key": row["canonical_key"],
+                    "title": row.get("title"),
+                    "source_id": row.get("source_id"),
+                    "delivered": row.get("status") == "notified"
+                    or bool(row.get("already_alerted")),
+                },
+            )
+        return latest
+
+    async def recent_titles(self, *, days: int = 14, limit: int = 400):
+        rows = list(self.discoveries.values())[-limit:]
+        return [
+            {"title": row.get("title"), "category": row.get("category")} for row in rows
+        ]
+
     async def upsert_discovery(self, record: DiscoveryRecord, analysis: AnalysisResult | None = None):
         if self.fail_on_persist:
             raise RuntimeError("simulated database failure")

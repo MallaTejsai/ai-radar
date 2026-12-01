@@ -60,6 +60,7 @@ _CATEGORY_HINT: dict[Category, str] = {
     Category.IMAGE_VIDEO_AI: "Focus on generation quality, modalities and access route.",
     Category.AUDIO_SPEECH_AI: "Focus on TTS/STT, voice quality and languages.",
     Category.PRODUCTIVITY_TOOLS: "Focus on concrete workflow improvements and integrations.",
+    Category.AI_RESEARCH: "Focus on the claimed contribution, the benchmark evidence and whether code or weights were released.",
     Category.AI_INDUSTRY_UPDATES: "Focus on the business change and who it affects.",
 }
 

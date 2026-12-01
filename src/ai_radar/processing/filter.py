@@ -4,7 +4,8 @@ This runs before verification and before any paid-for-intelligence call, so it i
 the place to reject volume that cannot become a useful discovery:
 
 * headlines with no substance (a single word, or a known placeholder)
-* entries older than the backlog window
+* entries outside the freshness window (30 days by default: the last 7 days
+  first, 8-30 days second, older excluded from normal updates)
 * entries with neither a summary nor a release signal to analyse
 
 Nothing is dropped silently: every rejection carries a reason string that is
@@ -63,7 +64,7 @@ def decide(
     entry: NormalizedEntry,
     *,
     signals: SignalsConfig,
-    max_age_days: int = 60,
+    max_age_days: int = 30,
     now: datetime | None = None,
     allow_undated: bool = True,
 ) -> FilterDecision:
@@ -106,7 +107,7 @@ def filter_entries(
     entries: list[NormalizedEntry],
     *,
     signals: SignalsConfig,
-    max_age_days: int = 60,
+    max_age_days: int = 30,
     now: datetime | None = None,
 ) -> FilterOutcome:
     outcome = FilterOutcome()

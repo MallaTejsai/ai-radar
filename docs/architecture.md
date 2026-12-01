@@ -107,6 +107,73 @@ PostgreSQL.
 - A database failure aborts the run before any checkpoint moves, so the next run
   re-collects the same window.
 
+## Scheduling, freshness and delivery policy (current configuration)
+
+### Schedule, written in IST and converted to UTC for GitHub Actions
+
+| Workflow | IST | UTC cron | Notes |
+|---|---|---|---|
+| `research.yml` | 08:00-22:00 hourly at :30 | `30 2-16 * * *` | 15 runs/day |
+| `digest.yml` | 22:35 | `5 17 * * *` | 35 minutes after the last research pass |
+| `maintenance.yml` | 06:45 | `15 1 * * *` | before the research window opens |
+| `backup.yml` | Sunday 23:00 | `30 17 * * 0` | weekly |
+
+GitHub's scheduler is best-effort, so a correct cron is not proof of delivery.
+Three mechanisms cover that: the PostgreSQL advisory lock prevents overlapping
+runs (a locked-out run is recorded as `skipped_locked`), `plan_recovery` compares
+the previous 24 hours of slots with the runs actually completed and widens
+collection when slots were missed, and `ai-radar doctor` fails when a workflow
+cron drifts from `config/settings.yaml` or when the IST window no longer converts
+to the configured UTC cron (`operations/schedule.py`).
+
+### Freshness
+
+`limits.max_age_days` (default 30, overridable with `MAX_AGE_DAYS`) excludes
+older material from normal updates. Scoring prioritises the last 7 days (1.0),
+then 8-30 days (0.65); an older release announced on an old page therefore scores
+low instead of being presented as news. Entries without a parseable publication
+date survive but score 0.35 on novelty.
+
+### Duplicate prevention
+
+Five deterministic layers, in order:
+
+1. `canonical_key` - the exact artefact (canonical URL, or a GitHub/Hugging Face
+   release identity), tracking parameters removed.
+2. `title_fingerprint` - the same headline republished on a different URL.
+3. Headline token overlap >= 0.8 within the same category - the same story
+   rewritten by another publication. A differing version is never merged.
+4. `entity_key` - the product identity with versions and announcement verbs
+   removed. Same entity + same version = duplicate; same entity + new version =
+   a genuine update.
+5. Durable delivery history: `deliveries.status = 'SENT'` and
+   `discoveries.status = 'notified'` are read back from PostgreSQL, so a restart
+   cannot replay old discoveries.
+
+A re-reported tool or model is only alerted when there is a meaningful new
+development and the earlier item was already delivered; the message then starts
+with `Update to "<earlier title>": ...` and never presents it as a new product.
+
+### Telegram message format
+
+```
+Hi, it was 10:00 AM
+
+<b>AI Update</b>
+
+Introducing Model X — Long context and agentic coding. Available now.
+
+Source: https://official-source-link
+```
+
+The greeting is the notification time in IST. `what_is_new` is preferred for the
+description, one change sentence only; the verified availability answer is
+appended when it is known and omitted when it is not. An alert without an
+http(s) source link is refused at queue time. The daily digest keeps the same
+principle: title, a one-line description, availability/licence where verified,
+and the original link, capped at the five most important confirmed discoveries
+of the IST day (fewer when fewer genuinely important items exist).
+
 ## Known limits
 
 - Telegram has no exactly-once guarantee. Duplicates are minimised, not eliminated.

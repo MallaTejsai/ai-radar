@@ -99,6 +99,13 @@ class DiscoveryRecord(BaseModel):
 
     canonical_key: str = Field(min_length=8, max_length=80)
     title_fingerprint: str = Field(default="", max_length=64)
+    #: Deterministic product identity (versions and announcement verbs removed).
+    #: Two rows with the same entity_key are the same tool/model, which is how a
+    #: new version is reported as an update instead of as brand-new news.
+    entity_key: str = Field(default="", max_length=64)
+    is_update: bool = False
+    #: canonical_key of the earlier, already delivered discovery this updates.
+    supersedes_key: str | None = Field(default=None, max_length=80)
     title: str = Field(min_length=1, max_length=500)
     category: Category
     summary: str = Field(default="", max_length=2000)

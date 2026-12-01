@@ -63,7 +63,7 @@ def spec(**overrides) -> SourceSpec:
 
 def test_shipped_registry_is_valid(config):
     assert config.sources.validate_registry() == []
-    assert 15 <= len(config.sources.sources) <= 25
+    assert 15 <= len(config.sources.sources) <= 40
 
 
 def test_shipped_registry_covers_all_seven_categories(config):
@@ -95,7 +95,7 @@ def test_registry_detects_missing_category_coverage():
 
 def test_registry_detects_too_few_sources():
     registry = SourceRegistry(sources=[spec()])
-    assert any("15-25" in problem for problem in registry.validate_registry())
+    assert any("15-40" in problem for problem in registry.validate_registry())
 
 
 def test_source_spec_forbids_unknown_fields():

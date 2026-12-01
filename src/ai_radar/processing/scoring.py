@@ -62,20 +62,25 @@ def _matches(text: str, terms: list[str]) -> list[str]:
 
 
 def _novelty_raw(published_at: datetime | None, now: datetime) -> tuple[float, str]:
+    """Freshness sub-score, aligned with the 7-day / 30-day product policy.
+
+    The last 7 days are the first priority, 8-30 days the second. Anything older
+    is normally filtered before scoring; if it does reach here (for example a new
+    release announced on an older page) it scores low rather than being treated
+    as news.
+    """
     days = age_days(published_at, reference=now)
     if days is None:
         return 0.35, "publication date unknown"
     if days < 0:
         return 0.15, "publication date in the future"
-    if days <= 2:
-        return 1.0, f"published {days:.0f}d ago"
     if days <= 7:
-        return 0.85, f"published {days:.0f}d ago"
+        return 1.0, f"published {days:.0f}d ago (this week)"
     if days <= 30:
-        return 0.6, f"published {days:.0f}d ago"
+        return 0.65, f"published {days:.0f}d ago (this month)"
     if days <= 90:
-        return 0.35, f"published {days:.0f}d ago"
-    return 0.1, f"published {days:.0f}d ago"
+        return 0.25, f"published {days:.0f}d ago (older than a month)"
+    return 0.1, f"published {days:.0f}d ago (outside the freshness window)"
 
 
 def score_priority(

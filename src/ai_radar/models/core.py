@@ -11,9 +11,11 @@ from enum import StrEnum
 
 
 class Category(StrEnum):
-    """The seven research categories the agent monitors."""
+    """The eight research categories the agent monitors."""
 
     AI_MODELS = "ai_models"
+    #: Author publications and technical papers (arXiv cs.AI and similar).
+    AI_RESEARCH = "ai_research"
     AI_CODING_TOOLS = "ai_coding_tools"
     AI_AGENTS = "ai_agents"
     IMAGE_VIDEO_AI = "image_video_ai"

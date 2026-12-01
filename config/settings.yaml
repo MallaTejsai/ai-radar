@@ -36,6 +36,10 @@ limits:
   max_alerts_per_run: 5
   recovery_window_hours: 24
   max_analyses_per_run: 40
+  # Freshness policy: the last 7 days are the first priority, 8-30 days the
+  # second, and anything older is excluded from normal updates. A genuinely new
+  # version of an already reported tool is still reported, as an update.
+  max_age_days: 30
   # Fallback only. Staleness is normally judged against the most recent scheduled
   # slot plus a 60-minute grace, so the deliberate 22:00-08:00 gap never pages.
   stale_after_minutes: 150

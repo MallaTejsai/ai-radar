@@ -249,7 +249,11 @@ async def test_prompt_injection_cannot_change_the_pricing_verdict(base_config, f
     assert stored["pricing_status"] == "UNVERIFIED"
     assert stored["priority_score"] < 100
     if report.alerts_sent:
-        assert "<b>Pricing / licence</b> Unverified" in telegram.sent[0]
+        # The alert uses the fixed short format (heading + source link). The
+        # point of this test is the stored verdict above: an injected
+        # instruction cannot turn UNVERIFIED into FREE.
+        assert "<b>AI Update</b>" in telegram.sent[0]
+        assert "Source: <a href=" in telegram.sent[0]
 
 
 async def test_heartbeat_failure_does_not_fail_the_run(base_config, fake_repo, monkeypatch):

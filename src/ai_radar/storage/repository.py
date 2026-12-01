@@ -167,6 +167,55 @@ class Repository:
         fingerprints = {row["title_fingerprint"]: row["canonical_key"] for row in rows}
         return keys, fingerprints
 
+    async def prior_entities(
+        self, entity_keys: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Most recent stored discovery per product identity, with delivery state.
+
+        Delivery state comes from the durable rows (``status = 'notified'`` or a
+        SENT delivery), not from a process-memory set, so a restart cannot make
+        the agent re-announce something it has already sent.
+        """
+        keys = sorted({key for key in entity_keys if key})
+        if not keys:
+            return {}
+        async with self._db.transaction() as cursor:
+            await cursor.execute(
+                """
+                select d.entity_key, d.canonical_key, d.title, d.source_id, d.discovered_at,
+                       (d.status = 'notified'
+                        or exists (select 1 from deliveries dl
+                                    where dl.discovery_id = d.id and dl.status = 'SENT'))
+                        as delivered
+                  from discoveries d
+                 where d.entity_key = any(%s)
+                 order by d.discovered_at desc
+                """,
+                (keys,),
+            )
+            rows = await cursor.fetchall()
+        latest: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            latest.setdefault(row["entity_key"], dict(row))
+        return latest
+
+    async def recent_titles(
+        self, *, days: int = 14, limit: int = 400
+    ) -> list[dict[str, Any]]:
+        """Recent headlines, used to catch the same story under another headline."""
+        async with self._db.transaction() as cursor:
+            await cursor.execute(
+                """
+                select title, category
+                  from discoveries
+                 where discovered_at >= now() - make_interval(days => %s)
+                 order by discovered_at desc
+                 limit %s
+                """,
+                (days, limit),
+            )
+            return list(await cursor.fetchall())
+
     async def upsert_discovery(
         self,
         record: DiscoveryRecord,
@@ -187,12 +236,14 @@ class Repository:
                     canonical_key, title_fingerprint, title, category, summary, url,
                     source_id, tier, published_at, discovered_at, last_verified_at,
                     priority_score, priority_label, confidence, status, pricing_status,
-                    pricing_restricted, verdict, score_breakdown, verification
+                    pricing_restricted, verdict, score_breakdown, verification,
+                    entity_key, is_update, supersedes_key
                 ) values (
                     %s, %s, %s, %s, %s, %s,
                     %s, %s, %s, %s, %s,
                     %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s
+                    %s, %s, %s, %s,
+                    %s, %s, %s
                 )
                 on conflict (canonical_key) do update
                    set title = excluded.title,
@@ -209,7 +260,10 @@ class Repository:
                        pricing_restricted = excluded.pricing_restricted,
                        verdict = excluded.verdict,
                        score_breakdown = excluded.score_breakdown,
-                       verification = excluded.verification
+                       verification = excluded.verification,
+                       entity_key = excluded.entity_key,
+                       is_update = excluded.is_update,
+                       supersedes_key = excluded.supersedes_key
                 returning id, (xmax = 0) as created
                 """,
                 (
@@ -233,6 +287,9 @@ class Repository:
                     record.verdict.value,
                     Jsonb(record.score_breakdown.model_dump()) if record.score_breakdown else None,
                     Jsonb(record.verification.model_dump()),
+                    record.entity_key or None,
+                    record.is_update,
+                    record.supersedes_key,
                 ),
             )
             row = await cursor.fetchone()
@@ -342,10 +399,12 @@ class Repository:
         async with self._db.transaction() as cursor:
             await cursor.execute(
                 """
-                select d.*, a.payload as analysis, s.name as source_name
+                select d.*, a.payload as analysis, s.name as source_name,
+                       p.title as supersedes_title
                   from discoveries d
                   left join analysis_results a on a.discovery_id = d.id
                   left join sources s on s.source_id = d.source_id
+                  left join discoveries p on p.canonical_key = d.supersedes_key
                  where d.canonical_key = %s
                  order by a.created_at desc nulls last
                  limit 1

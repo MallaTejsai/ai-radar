@@ -8,7 +8,7 @@ from ..models.core import DeliveryStatus
 from ..notifications import TelegramClient, TelegramError
 from ..reporting import DigestBuilder
 from ..utils.logging import get_logger
-from ..utils.timeutil import day_bounds_ist, today_ist
+from ..utils.timeutil import day_bounds_ist, today_ist, utcnow
 from .heartbeat import HeartbeatReporter
 
 logger = get_logger(__name__)
@@ -69,6 +69,26 @@ class DigestService:
             count=content.top_count,
             telegram_message_id=message_id,
         )
+
+        # Durable scheduler history for the digest job. The research pipeline
+        # records itself in ``workflow_runs``; writing the digest outcome to
+        # ``system_state`` makes a skipped or failed 22:35 IST digest visible
+        # without overloading the research run table (which drives missed-slot
+        # recovery and must contain research runs only).
+        try:
+            await self._repo.set_state(
+                "last_digest_run",
+                {
+                    "digest_date": str(digest_date),
+                    "status": status,
+                    "discoveries": content.top_count,
+                    "empty": content.honest_empty,
+                    "message_id": message_id,
+                    "finished_at": utcnow().isoformat(),
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - history must not fail a sent digest
+            logger.warning("digest_state_write_failed", error=str(exc))
 
         logger.info(
             "digest_completed",

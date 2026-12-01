@@ -8,9 +8,10 @@ explainable when someone asks "why were these two merged?".
 from __future__ import annotations
 
 import posixpath
+import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from ..utils.text import stable_sha256
+from ..utils.text import normalize_title, stable_sha256
 
 #: Query parameters that never change the identity of a page.
 TRACKING_PARAMS = frozenset(
@@ -116,6 +117,96 @@ def canonical_key(
         # be rejected by normalisation anyway, but we keep the pipeline total.
         return "url:" + stable_sha256(url or "")[:32]
     return "url:" + stable_sha256(normalised_url)[:32]
+
+
+#: Version/release numbers: "GPT-5.1", "v2.0", "Claude 4.5", "Llama-3_1".
+_VERSION_TOKEN = re.compile(r"\bv?\d+(?:[.\-_]\d+)*[a-z]?\b", re.IGNORECASE)
+
+#: Words that describe the act of announcing rather than the product itself.
+#: Removing them lets "Introducing GPT-5.1" and "GPT-5.1 is available" share an
+#: entity, which is what makes "same tool, meaningful new version" detectable.
+_ENTITY_NOISE = frozenset(
+    {
+        "announce", "announces", "announced", "announcing",
+        "introduce", "introduces", "introduced", "introducing",
+        "release", "releases", "released", "releasing",
+        "launch", "launches", "launched", "launching",
+        "unveil", "unveils", "unveiled", "unveiling",
+        "ship", "ships", "shipped", "shipping",
+        "available", "availability", "generally", "ga",
+        "new", "now", "today", "official", "officially",
+        "update", "updates", "updated", "upgrade", "upgrades",
+        "version", "versions", "beta", "preview", "rollout",
+    }
+)
+
+
+def version_token(title: str | None) -> str:
+    """Return the first version number in a headline, or an empty string.
+
+    Versions are what distinguish a genuinely new release of a known tool from a
+    repeat of the same announcement.
+    """
+    if not title:
+        return ""
+    match = _VERSION_TOKEN.search(title)
+    if not match:
+        return ""
+    value = match.group(0).lower().replace("_", ".").replace("-", ".")
+    # "v0.11.0" and "0.11.0" are the same version, not two releases.
+    return value[1:] if value.startswith("v") else value
+
+
+def entity_tokens(title: str | None, *, limit: int = 4) -> list[str]:
+    """Product identity words: versions and announcement verbs removed."""
+    if not title:
+        return []
+    without_versions = _VERSION_TOKEN.sub(" ", title)
+    normalised = normalize_title(without_versions)
+    tokens = [
+        token
+        for token in normalised.split()
+        if token not in _ENTITY_NOISE and len(token) > 1
+    ]
+    return tokens[:limit]
+
+
+#: A lone generic noun is not a product identity.
+_ENTITY_GENERIC = frozenset(
+    {
+        "news", "blog", "model", "models", "tool", "tools", "platform", "api",
+        "app", "apps", "report", "reports", "paper", "papers", "system",
+        "systems", "release", "research",
+    }
+)
+
+
+def entity_key(title: str | None) -> str:
+    """Deterministic key for "the same product/tool/project".
+
+    Empty when the headline carries no usable identity; callers must treat that
+    as "no entity", never as a match.
+    """
+    tokens = entity_tokens(title)
+    if not tokens or sum(len(token) for token in tokens) < 3:
+        return ""
+    if len(tokens) == 1 and tokens[0] in _ENTITY_GENERIC:
+        return ""
+    return stable_sha256("entity:" + " ".join(tokens))[:32]
+
+
+def title_similarity(left: str | None, right: str | None) -> float:
+    """Jaccard overlap of two headlines' identity words (0.0 - 1.0).
+
+    Used to catch the same story republished under a different headline. It is a
+    deterministic token comparison, not an embedding: a missed merge is safe, a
+    wrong merge is not.
+    """
+    first = set(entity_tokens(left, limit=12))
+    second = set(entity_tokens(right, limit=12))
+    if len(first) < 2 or len(second) < 2:
+        return 0.0
+    return len(first & second) / len(first | second)
 
 
 def same_site(left: str, right: str) -> bool:

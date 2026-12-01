@@ -57,6 +57,15 @@ categories:
       - workflow_automation
       - document_ai
 
+  ai_research:
+    display_name: AI Research
+    description: Research breakthroughs, technical papers and author publications.
+    subcategories:
+      - research_papers
+      - technical_reports
+      - benchmarks
+      - open_research_releases
+
   ai_industry_updates:
     display_name: AI Industry Updates
     description: Company announcements, funding, regulation and market-level developments.

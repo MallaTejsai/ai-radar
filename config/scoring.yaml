@@ -32,6 +32,7 @@ confidence:
 category_usefulness:
   ai_coding_tools: 0.95
   ai_models: 0.85
+  ai_research: 0.55
   ai_agents: 0.80
   productivity_tools: 0.70
   image_video_ai: 0.55

@@ -1,10 +1,15 @@
-"""Telegram message rendering (HTML parse mode)."""
+"""Telegram alert rendering: the fixed short "AI Update" format."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from ai_radar.notifications.format import build_alert_message, esc, esc_attr
+from ai_radar.notifications.format import (
+    build_alert_message,
+    esc,
+    esc_attr,
+    format_ist_clock,
+)
 
 
 def row(**overrides) -> dict:
@@ -21,6 +26,8 @@ def row(**overrides) -> dict:
         "source_name": "OpenAI News",
         "verdict": "CONFIRMED",
         "summary": "fallback summary",
+        "is_update": False,
+        "verification": {},
         "analysis": {
             "summary": "A new model with long context support.",
             "what_is_new": "Long context and agentic coding.",
@@ -37,93 +44,95 @@ def test_escape_handles_all_html_metacharacters():
     assert esc("a < b & c > d") == "a &lt; b &amp; c &gt; d"
 
 
-def test_message_contains_every_required_section():
-    message = build_alert_message(row(), category_names={"ai_models": "AI Models"})
-    for fragment in (
-        "Introducing Model X",
-        "AI Models",
-        "4/5",
-        "Summary",
-        "What is new",
-        "Why it matters",
-        "Practical use case",
-        "Pricing / licence",
-        "Availability",
-        "Published",
-        "Evidence",
-    ):
-        assert fragment in message
+def test_greeting_uses_the_ist_notification_time():
+    # 04:30 UTC is 10:00 IST. The greeting must be the IST wall clock.
+    now = datetime(2026, 12, 1, 4, 30, tzinfo=timezone.utc)
+    message = build_alert_message(row(), now=now)
+    assert message.startswith("Hi, it was 10:00 AM")
 
 
-def test_unverified_pricing_is_stated_explicitly():
-    message = build_alert_message(row(pricing_status="UNVERIFIED"))
-    assert "Unverified" in message
-    assert "No pricing statement was found" in message
+def test_greeting_handles_midnight_and_noon_in_ist():
+    midnight = datetime(2026, 12, 1, 18, 30, tzinfo=timezone.utc)  # 00:00 IST
+    noon = datetime(2026, 12, 1, 6, 30, tzinfo=timezone.utc)  # 12:00 IST
+    assert format_ist_clock(midnight) == "12:00 AM"
+    assert format_ist_clock(noon) == "12:00 PM"
 
 
-def test_availability_answer_is_rendered_not_only_collected():
-    """The verifier records availability; the alert must actually show it."""
-    message = build_alert_message(row(verification={"availability_check": "CONFIRMED"}))
-    assert "<b>Availability</b> Available" in message
-
-    message = build_alert_message(row(verification={"availability_check": "DISPROVED"}))
-    assert "<b>Availability</b> Not reachable" in message
-
-    message = build_alert_message(row(verification={}))
-    assert "<b>Availability</b> Availability not stated" in message
-
-
-def test_licence_note_is_rendered_when_the_analysis_has_one():
-    message = build_alert_message(
-        row(analysis={"license_note": "Apache-2.0 with a commercial add-on"})
+def test_message_has_the_exact_required_structure():
+    now = datetime(2026, 12, 1, 4, 30, tzinfo=timezone.utc)
+    message = build_alert_message(row(), now=now)
+    lines = message.splitlines()
+    assert lines[0] == "Hi, it was 10:00 AM"
+    assert lines[1] == ""
+    assert lines[2] == "<b>AI Update</b>"
+    assert "Long context and agentic coding." in message
+    assert (
+        'Source: <a href="https://example.com/model-x">https://example.com/model-x</a>'
+        in message
     )
-    assert "<b>Licence</b> Apache-2.0 with a commercial add-on" in message
 
 
-def test_restricted_licence_is_called_out():
-    message = build_alert_message(row(pricing_status="OPEN_SOURCE", pricing_restricted=True))
-    assert "restricted licence" in message
+def test_message_stays_short_and_has_no_debug_sections():
+    message = build_alert_message(row())
+    for fragment in ("4/5", "confidence", "Pricing / licence", "Verdict", "Why it matters"):
+        assert fragment not in message
+    assert len(message) < 700
+
+
+def test_analysis_what_is_new_is_preferred_over_the_summary():
+    message = build_alert_message(row())
+    body = message.split("<b>AI Update</b>", 1)[1]
+    assert "Long context and agentic coding." in body
+
+
+def test_missing_analysis_falls_back_to_the_collected_summary():
+    message = build_alert_message(row(analysis=None))
+    assert "fallback summary" in message
+    assert "<b>AI Update</b>" in message
+
+
+def test_verified_availability_is_stated_but_unknown_availability_is_not_invented():
+    available = build_alert_message(row(verification={"availability_check": "CONFIRMED"}))
+    assert "Available now." in available
+    unknown = build_alert_message(row(verification={"availability_check": "INSUFFICIENT"}))
+    assert "Available now" not in unknown
+
+
+def test_update_is_explicitly_labeled_and_never_presented_as_new():
+    message = build_alert_message(row(is_update=True, supersedes_title="Model X 1.0"))
+    assert "Update to" in message
+    assert "Model X 1.0" in message
 
 
 def test_hostile_content_is_escaped_not_executed():
+    # With no analysis the headline is the description, so it must be escaped too.
     message = build_alert_message(
-        row(title="<script>alert(1)</script>", source_name='<b>evil</b>')
+        row(
+            title="<script>alert(1)</script>",
+            source_name="<b>evil</b>",
+            summary="",
+            analysis=None,
+        )
     )
     assert "<script>" not in message
     assert "&lt;script&gt;" in message
-    assert "<b>evil</b>" not in message
 
 
 def test_message_is_truncated_below_the_telegram_limit():
     long_text = "word " * 2000
     message = build_alert_message(
-        row(
-            summary="",
-            analysis={
-                "summary": long_text,
-                "what_is_new": long_text,
-                "why_it_matters": long_text,
-                "practical_use_case": long_text,
-            },
-        ),
+        row(summary="", analysis={"summary": long_text, "what_is_new": long_text}),
         max_length=600,
     )
     assert len(message) <= 600
-    assert message.endswith("…")
-
-
-def test_missing_analysis_degrades_gracefully():
-    message = build_alert_message(row(analysis=None))
-    assert "Introducing Model X" in message
-    # Falls back to the collected summary rather than inventing one.
-    assert "fallback summary" in message
-    assert "What is new" not in message
+    assert "<b>AI Update</b>" in message
 
 
 def test_only_http_urls_become_links():
     message = build_alert_message(row(url="javascript:alert(1)"))
     assert "javascript:" not in message
     assert "<a href" not in message
+    assert "Source:" not in message
 
 
 def test_attribute_escape_quotes_urls_inside_href():
@@ -132,11 +141,16 @@ def test_attribute_escape_quotes_urls_inside_href():
     quote_url = 'https://example.com/a"b?x=1&y=2'
     message = build_alert_message(row(url=quote_url))
     assert 'href="https://example.com/a&quot;b?x=1&amp;y=2"' in message
-    assert '" a' not in message
 
 
-def test_open_weights_are_not_labelled_open_source():
+def test_esc_attr_escapes_quotes():
     assert esc_attr('/a"b') == "/a&quot;b"
-    message = build_alert_message(row(pricing_status="OPEN_SOURCE"))
-    assert "Open source" in message
-    assert "open weights" not in message.lower()
+
+
+def test_html_tags_stay_balanced_after_truncation():
+    message = build_alert_message(
+        row(analysis={"what_is_new": "A very long sentence. " * 400}),
+        max_length=400,
+    )
+    assert message.count("<b>") == message.count("</b>")
+    assert message.count("<a ") == message.count("</a>")

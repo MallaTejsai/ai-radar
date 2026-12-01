@@ -34,6 +34,7 @@ from .intelligence import (
 )
 from .models.core import Provider, RunStatus
 from .notifications import DeliveryDispatcher, TelegramClient, TelegramError
+from .operations.schedule import audit_timezone
 from .operations import (
     BackupError,
     BackupService,
@@ -585,6 +586,13 @@ async def cmd_doctor(config: AppConfig, args: argparse.Namespace) -> int:
         "schedule policy",
         not audit_schedule(config),
         "; ".join(audit_schedule(config)) or "workflow crons match config/settings.yaml",
+        blocking=False,
+    )
+    timezone_problems = audit_timezone(config.policy)
+    record(
+        "schedule timezone",
+        not timezone_problems,
+        "; ".join(timezone_problems) or "IST windows convert to the configured UTC crons",
         blocking=False,
     )
 
